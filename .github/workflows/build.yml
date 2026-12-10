@@ -52,8 +52,10 @@ jobs:
           codesign --verify --strict --verbose=2 "$APP"
           file "$APP/Contents/MacOS/SelectTranslate"
 
-      - name: 安全自检
+      - name: 安全自检（用本机架构重新构建以便执行）
         run: |
+          set -euo pipefail
+          TARGET_ARCH="$(uname -m)" ./scripts/build.sh
           ./dist/SelectTranslate.app/Contents/MacOS/SelectTranslate --security-selftest
 
       - name: 冒烟（翻译链路，需要网络）
