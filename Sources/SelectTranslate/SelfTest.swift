@@ -249,10 +249,30 @@ enum SelfTest {
 
         // 钥匙串读写删（沙箱/未解锁环境返回失败则跳过，不误报）
         let keychainAccount = "selftest-key"
-        if Keychain.set("sk-selftest-123456", account: keychainAccount) {
-            let readBack = Keychain.get(account: keychainAccount)
+        if Keychain.set("sk-selftest-123456", account: keychainAccount) == errSecSuccess {
+            var readBack: String?
+            if case .success(let value) = Keychain.read(account: keychainAccount) { readBack = value }
             Keychain.delete(account: keychainAccount)
-            check("钥匙串可读写删", readBack == "sk-selftest-123456" && Keychain.get(account: keychainAccount) == nil)
+            var afterDelete: KeychainRead = .failed(errSecSuccess)
+            afterDelete = Keychain.read(account: keychainAccount)
+            check("钥匙串可读写删", readBack == "sk-selftest-123456" && afterDelete == .notFound)
+            Keychain.resetReadCountForTesting()
+            _ = LLMStore.isConfigured()
+            _ = LLMTranslator.isReady()
+            _ = ProviderPlan.effectiveRoute(preferred: .auto, networkAllowed: true, llmReady: LLMTranslator.isReady())
+            _ = LLMStore.hostDescription
+            check("菜单/诊断/状态判断不读钥匙串", Keychain.readCount == 0, "读取 \(Keychain.readCount) 次")
+            Keychain.set("v2-value", account: "cleanup-test")
+            Keychain.clearAll(account: "cleanup-test")
+            var v2Left: KeychainRead = .failed(errSecSuccess)
+            v2Left = Keychain.read(account: "cleanup-test")
+            check("清除 Key 后当前条目消失（旧 service 不再读取）", v2Left == .notFound
+                  && Keychain.legacyServices.allSatisfy { !Keychain.currentService.contains($0) })
+            Keychain.resetReadCountForTesting()
+            let noFlagKey = LLMStore.hasSavedKey
+            if !noFlagKey {
+                check("没有保存标记时不读钥匙串", LLMStore.loadKey() == nil && Keychain.readCount == 0)
+            }
         } else {
             print("  SKIP  钥匙串不可用（未解锁/沙箱），跳过读写测试（status=\(Keychain.lastStatus)）")
         }
@@ -328,19 +348,22 @@ enum SelfTest {
         let account = "selftest-key"
         let sample = "sk-selftest-123456"
         let saved = Keychain.set(sample, account: account)
-        say("keychain set=\(saved) status=\(Keychain.lastStatus)")
-        let readBack = Keychain.get(account: account)
+        say("keychain set=\(saved == errSecSuccess ? "OK" : "FAIL") status=\(saved)")
+        var readBack: String?
+        if case .success(let value) = Keychain.read(account: account) { readBack = value }
         say("keychain read=\(readBack == sample ? "OK" : "MISMATCH")")
         let deleted = Keychain.delete(account: account)
-        say("keychain delete=\(deleted) read-after=\(Keychain.get(account: account) == nil ? "nil" : "still-there")")
+        var afterDelete: KeychainRead = .failed(errSecSuccess)
+        afterDelete = Keychain.read(account: account)
+        say("keychain delete=\(deleted) read-after=\(afterDelete == .notFound ? "nil" : "still-there")")
 
-        // 记录并恢复，自测不得污染用户配置。
-        let previousKey = LLMStore.apiKey
+        // 记录并恢复，自测不得污染用户配置；用户已有 Key 时不覆盖（避免为了自测去读钥匙串）。
+        let hadUserKey = LLMStore.hasSavedKey
         let previousPreset = LLMStore.presetID
         let previousEndpoint = LLMStore.endpoint
         let previousModel = LLMStore.model
         let previousEnabled = LLMStore.enabled
-        LLMStore.apiKey = "sk-test-123456"
+        if !hadUserKey { _ = LLMStore.saveKey("sk-test-123456") }
         LLMStore.presetID = "custom"
         LLMStore.endpoint = "http://127.0.0.1:18080/v1"
         LLMStore.model = "test-model"
@@ -351,7 +374,7 @@ enum SelfTest {
         let outcome = runQualityTranslate(text: "Hello, world.", provider: .llm, direction: .enToZh, timeout: 30)
         say("translate \(Int(Date().timeIntervalSince(start) * 1000))ms -> \(outcome)")
 
-        LLMStore.apiKey = previousKey
+        if !hadUserKey { LLMStore.clearKey() }
         LLMStore.presetID = previousPreset
         LLMStore.endpoint = previousEndpoint.isEmpty ? "" : previousEndpoint
         LLMStore.model = previousModel.isEmpty ? "" : previousModel

@@ -9,6 +9,14 @@
 - 或者私信维护者；请不要在公开 issue 里贴可直接利用的细节
 - 我们会在 72 小时内确认收到，并同步修复计划
 
+## 钥匙串与授权框
+
+- API Key 保存在登录钥匙串的 `com.maxion.selecttranslate.llm.v2` 条目里，只在本机、解锁后可用。
+- App 只在「保存 Key / 删除 Key / 真正发起翻译 / 测试连接」时访问钥匙串；菜单、诊断、设置页展示状态时**不读钥匙串**（旧版本会在打开菜单时读取，导致系统弹出「输入钥匙串密码」并卡住 App，已在 1.7 修复）。
+- 旧 service（`com.maxion.selecttranslate.llm`）里的历史条目不再被读取；如果系统仍弹出针对旧条目的授权框，点「拒绝」即可，也可以在终端执行
+  `~/Applications/SelectTranslate.app/Contents/MacOS/SelectTranslate --llm-clear-key` 清理当前条目。
+- 如果保存后读取仍要求授权（极少见），在弹框中选「始终允许」即可，之后不再出现；也可以在设置页删除 Key 后重新保存。
+
 ## 威胁模型
 
 **防：**

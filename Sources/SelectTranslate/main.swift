@@ -23,13 +23,20 @@ if let index = arguments.firstIndex(of: "--llmtest"), index + 1 < arguments.coun
     exit(0)
 }
 
+if arguments.contains("--llm-clear-key") {
+    LLMStore.clearKey()
+    print("已清除 LLM API Key（含旧 service 的历史条目），下次打开菜单不会再触发钥匙串授权框")
+    exit(0)
+}
+
 if arguments.contains("--llmkey") {
     let line = (readLine() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     if line.isEmpty {
         print("stdin 没有读到 Key")
-    } else {
-        LLMStore.apiKey = line
+    } else if LLMStore.saveKey(line) {
         print("Key 已写入钥匙串：\(SecurityPolicy.redact(line))")
+    } else {
+        print("写入钥匙串失败 status=\(Keychain.lastStatus)")
     }
     exit(0)
 }

@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 /// 内置的常见「OpenAI 兼容」服务商预设。
 struct LLMPreset: Identifiable {
@@ -52,21 +53,70 @@ enum LLMStore {
         set { defaults.set(newValue, forKey: "llmModel") }
     }
 
+    /// 非敏感标记：用户是否保存过 Key。菜单/诊断/设置页只读它，绝不触发钥匙串读取
+    /// （旧实现打开菜单就 SecItemCopyMatching，会弹「输入钥匙串密码」并卡住主线程）。
+    private static let hasKeyFlagKey = "llmHasKey"
+
+    static var hasSavedKey: Bool { defaults.bool(forKey: hasKeyFlagKey) }
+
+    /// 兼容旧调用点：等价于 hasSavedKey，不读钥匙串。
+    static var hasKey: Bool { hasSavedKey }
+
+    private static var cachedKey: String?
+
+    /// 兼容旧调用点；真正需要 Key 时会读钥匙串，因此只在翻译/测试连接时使用。
     static var apiKey: String? {
-        get { Keychain.get(account: keyAccount) }
+        get { loadKey() }
         set {
             if let value = newValue, !value.isEmpty {
-                Keychain.set(value, account: keyAccount)
+                _ = saveKey(value)
             } else {
-                Keychain.delete(account: keyAccount)
+                clearKey()
             }
         }
     }
 
-    static var hasKey: Bool { !(apiKey?.isEmpty ?? true) }
+    @discardableResult
+    static func saveKey(_ key: String) -> Bool {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let ok = Keychain.set(trimmed, account: keyAccount) == errSecSuccess
+        if ok {
+            cachedKey = trimmed
+            defaults.set(true, forKey: hasKeyFlagKey)
+        }
+        return ok
+    }
 
+    /// 只在明确需要 Key 时调用（翻译、测试连接）；成功后缓存，避免反复读钥匙串。
+    /// 读取失败（用户拒绝授权等）不重试、不阻塞，返回 nil 由调用方给出明确提示。
+    static func loadKey() -> String? {
+        if let cachedKey, !cachedKey.isEmpty { return cachedKey }
+        guard hasSavedKey else { return nil }
+        switch Keychain.read(account: keyAccount) {
+        case .success(let key):
+            let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            cachedKey = trimmed
+            return trimmed
+        case .notFound:
+            cachedKey = nil
+            defaults.set(false, forKey: hasKeyFlagKey)
+            return nil
+        case .failed(let status):
+            Log.error("keychain read failed status=\(status)")
+            return nil
+        }
+    }
+
+    static func clearKey() {
+        Keychain.clearAll(account: keyAccount)
+        cachedKey = nil
+        defaults.set(false, forKey: hasKeyFlagKey)
+    }
+
+    /// 是否「看起来已配置」：只看非敏感标记与地址，绝不读钥匙串。
     static func isConfigured() -> Bool {
-        hasKey && SecurityPolicy.isAllowedEndpoint(URL(string: endpoint))
+        hasSavedKey && SecurityPolicy.isAllowedEndpoint(URL(string: endpoint))
     }
 
     /// 只暴露 host，便于诊断日志/设置页确认地址，不泄露路径里的密钥（有些网关把 key 放路径）。

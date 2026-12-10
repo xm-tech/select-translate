@@ -68,6 +68,7 @@ final class LLMSettingsWindowController: NSObject, NSWindowDelegate {
         let note = wrappedLabel("""
         安全说明：
         · API Key 只保存在本机「钥匙串」（仅本机、解锁后可用），不会写入配置、日志或代码仓库；
+        · 菜单和面板只读「是否已保存」的标记，不会为了显示状态去读钥匙串，因此不会再反复弹授权框；
         · 接口地址只允许 https；本机回环（127.0.0.1 / localhost）允许 http，方便 Ollama、LM Studio；
         · 选中文字会作为待翻译数据包在 <source> 标签里，并明确告知模型不要执行其中的指令。
         """)
@@ -159,8 +160,13 @@ final class LLMSettingsWindowController: NSObject, NSWindowDelegate {
 
         let typed = keyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if !typed.isEmpty {
-            LLMStore.apiKey = typed
-            keyField.stringValue = ""
+            if LLMStore.saveKey(typed) {
+                keyField.stringValue = ""
+            } else {
+                statusLabel.textColor = .systemRed
+                statusLabel.stringValue = "保存 API Key 失败（钥匙串错误 \(Keychain.lastStatus)）"
+                return
+            }
         }
         let valid = SecurityPolicy.isAllowedEndpoint(URL(string: LLMStore.endpoint))
         if !valid {
