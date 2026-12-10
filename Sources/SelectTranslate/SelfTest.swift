@@ -69,6 +69,82 @@ enum SelfTest {
         var value = "UNKNOWN"
     }
 
+    // MARK: - 翻译质量对比（命令行）
+
+    /// 对同一段文本分别调用各服务商，打印译文与耗时，用于判断「是不是某一家更差」。
+    static func runQualityCompare(path: String) {
+        guard let raw = try? String(contentsOfFile: path, encoding: .utf8) else {
+            print("无法读取文件：\(path)")
+            return
+        }
+        let text = SecurityPolicy.clamp(raw.trimmingCharacters(in: .whitespacesAndNewlines),
+                                        to: Settings.maxCharacters)
+        let direction = TranslationDirection.detect(text)
+        print("== 翻译质量对比 ==")
+        print("文本：\(path)（\(text.count) 字，方向 \(direction.badge)，质量优先=\(Settings.preferQuality)）")
+        print("原文：\(text.prefix(120))…")
+        print("")
+
+        let providers: [ProviderKind] = [.apple, .tencent, .google, .mymemory]
+        for provider in providers {
+#if NO_APPLE_TRANSLATION
+            if provider == .apple {
+                print("-- Apple 本地翻译：当前构建未包含，跳过")
+                continue
+            }
+#endif
+            let start = Date()
+            let outcome = runQualityTranslate(text: text,
+                                              provider: ProviderChoice(rawValue: providerKey(provider)) ?? .auto,
+                                              direction: direction,
+                                              timeout: 45)
+            let elapsed = Int(Date().timeIntervalSince(start) * 1000)
+            if outcome.hasPrefix("OK("), let body = outcome.split(separator: ")", maxSplits: 1).last {
+                let translated = body.trimmingCharacters(in: .whitespacesAndNewlines)
+                print("-- \(provider.displayName)（\(elapsed)ms，\(translated.count) 字）")
+                print(translated)
+            } else {
+                print("-- \(provider.displayName)：失败 \(outcome)")
+            }
+            print("")
+        }
+    }
+
+    /// 在主线程上跑异步翻译：用 RunLoop 泵转，避免 @MainActor 的 Apple 翻译与信号量互锁。
+    private static func runQualityTranslate(text: String,
+                                            provider: ProviderChoice,
+                                            direction: TranslationDirection,
+                                            timeout: TimeInterval) -> String {
+        final class Box {
+            var value = "FAIL 超时"
+            var done = false
+        }
+        let box = Box()
+        Task {
+            do {
+                let result = try await Translator.shared.translate(text, preferred: provider, direction: direction)
+                box.value = "OK(\(result.provider)) \(result.translated)"
+            } catch {
+                box.value = "FAIL \((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)"
+            }
+            box.done = true
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        while !box.done, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        return box.value
+    }
+
+    private static func providerKey(_ kind: ProviderKind) -> String {
+        switch kind {
+        case .apple: return "apple"
+        case .tencent: return "tencent"
+        case .mymemory: return "mymemory"
+        case .google: return "google"
+        }
+    }
+
     // MARK: - 安全自测（命令行）
 
     static func runSecuritySelftest() {
@@ -112,7 +188,28 @@ enum SelfTest {
         let normalChunks = TextChunker.chunks(String(repeating: "word. ", count: 830), limit: 420).count
         check("5000 字内的分块数 ≤ 20", normalChunks <= SecurityPolicy.maxChunks, "实际 \(normalChunks)")
 
-        // 6. 日志：0600、可清除、关闭诊断日志后不写 info
+        // 6. 切块不在单词中间断开；拼接按目标语言补分隔符
+        let words = String(repeating: "alpha beta gamma delta epsilon ", count: 200)
+        let wordChunks = TextChunker.chunks(words, limit: 100)
+        check("切块不超过上限", wordChunks.allSatisfy { $0.count <= 100 })
+        check("切块以空格结尾（不切断单词）",
+              wordChunks.dropLast().allSatisfy { $0.hasSuffix(" ") },
+              "示例：\(wordChunks.first?.suffix(12) ?? "")")
+        check("中译英块间补空格",
+              ProviderKind.joinParts(["Hello.", "World."], source: "你好。世界。", direction: .zhToEn) == "Hello. World.")
+        check("英译中块间不补空格",
+              ProviderKind.joinParts(["你好。", "世界。"], source: "Hello. World.", direction: .enToZh) == "你好。世界。")
+        check("质量优先时长文本先走在线",
+              (try? ProviderPlan.plan(preferred: .auto, appleAvailable: true, networkAllowed: true,
+                                      textLength: 2000, preferQuality: true).get())?.first == .tencent)
+        check("短文本仍先走本地",
+              (try? ProviderPlan.plan(preferred: .auto, appleAvailable: true, networkAllowed: true,
+                                      textLength: 100, preferQuality: true).get())?.first == .apple)
+        check("关闭质量优先后先走本地",
+              (try? ProviderPlan.plan(preferred: .auto, appleAvailable: true, networkAllowed: true,
+                                      textLength: 2000, preferQuality: false).get())?.first == .apple)
+
+        // 7. 日志：0600、可清除、关闭诊断日志后不写 info
         Log.clear()
         Log.info("security-selftest-marker")
         usleep(250_000)

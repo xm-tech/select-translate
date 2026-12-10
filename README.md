@@ -132,6 +132,31 @@ TCC 记录的「指定要求」是 `identifier "com.maxion.selecttranslate" and 
 
 ---
 
+## 翻译质量与选择
+
+「自动」模式会按文本长度和网络开关挑服务商（菜单「翻译服务 → 质量优先：长文本走在线服务」可切换）：
+
+| 情况 | 优先顺序 |
+| --- | --- |
+| 长文本（> 400 字）且允许联网 | 腾讯 → Google → MyMemory → Apple |
+| 短文本 | Apple 本地 → 腾讯 → MyMemory → Google |
+| 关闭「质量优先」 | 始终 Apple 本地优先 |
+| 打开「仅本地翻译」 | 只用 Apple，绝不联网 |
+
+其他影响质量的细节：
+
+- 切块只按句子/空格边界切，**不会把单词或汉字词切成两半**；拼接时中译英补空格、英译中不补，不会再出现 `English.Next` 这种粘连。
+- Apple 本地翻译现在整段一次翻译（上限 5000 字），不再按 1200 字分段，长文上下文更完整。
+- 截图翻译会先合并 OCR 在行尾拆开的英文单词（`transla-` + `tion`）。
+
+想知道某段文本在各家的实际效果，可以直接对比：
+
+```bash
+./dist/SelectTranslate.app/Contents/MacOS/SelectTranslate --quality 你的文本.txt
+```
+
+会打印 Apple / 腾讯 / Google / MyMemory 四家的译文、耗时与字数。
+
 ## 两类 App 的差异（重要）
 
 | App 类型 | 例子 | 定位方式 |

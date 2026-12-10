@@ -11,7 +11,7 @@ BUNDLE="$ROOT/dist/$APP_NAME.app"
 TMP="$ROOT/.tmp"
 CACHE="$TMP/modcache"
 SOURCES="$ROOT/Sources/SelectTranslate"
-VERSION="${VERSION:-1.3}"
+VERSION="${VERSION:-1.4}"
 TARGET_ARCH="${TARGET_ARCH:-arm64}"
 
 mkdir -p "$TMP" "$CACHE"

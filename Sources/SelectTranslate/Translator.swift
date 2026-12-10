@@ -61,7 +61,7 @@ final class Translator {
         let cacheKey = "\(preferred.rawValue)|\(direction.rawValue)|\(text)"
         if let hit = cached(for: cacheKey) { return hit }
 
-        let order = try await providerOrder(preferred: preferred, direction: direction)
+        let order = try await providerOrder(preferred: preferred, direction: direction, textLength: text.count)
 
         var failures: [String] = []
         for kind in order {
@@ -88,7 +88,8 @@ final class Translator {
     /// - 「仅本地翻译」开启时，网络服务商一律不参与；
     /// - 显式选了网络服务商但处于仅本地模式时，能降级到 Apple 就降级，否则明确报错。
     private func providerOrder(preferred: ProviderChoice,
-                               direction: TranslationDirection) async throws -> [ProviderKind] {
+                               direction: TranslationDirection,
+                               textLength: Int) async throws -> [ProviderKind] {
         var appleAvailable = false
 #if !NO_APPLE_TRANSLATION
         if #available(macOS 26.0, *) {
@@ -98,7 +99,9 @@ final class Translator {
 
         switch ProviderPlan.plan(preferred: preferred,
                                  appleAvailable: appleAvailable,
-                                 networkAllowed: Settings.networkTranslation) {
+                                 networkAllowed: Settings.networkTranslation,
+                                 textLength: textLength,
+                                 preferQuality: Settings.preferQuality) {
         case .success(let kinds):
             if !Settings.networkTranslation, preferred != .auto, preferred != .apple {
                 Log.info("network disabled, fallback to apple for provider=\(preferred.rawValue)")
@@ -131,9 +134,14 @@ struct ProviderPlanError: LocalizedError {
 enum ProviderPlan {
     /// 根据「是否允许联网 / Apple 是否可用 / 用户选择」决定候选服务商。
     /// 仅本地模式下绝不返回任何网络服务商。
+    /// 长文本阈值：超过它就认为「质量优先」应改用在线服务。
+    static let qualityThreshold = 400
+
     static func plan(preferred: ProviderChoice,
                      appleAvailable: Bool,
-                     networkAllowed: Bool) -> Result<[ProviderKind], ProviderPlanError> {
+                     networkAllowed: Bool,
+                     textLength: Int = 0,
+                     preferQuality: Bool = true) -> Result<[ProviderKind], ProviderPlanError> {
         if !networkAllowed {
             if preferred == .auto || preferred == .apple {
                 guard appleAvailable else {
@@ -149,6 +157,13 @@ enum ProviderPlan {
 
         switch preferred {
         case .auto:
+            let longText = textLength > qualityThreshold
+            if preferQuality, longText {
+                // 长文本：在线 NMT 的上下文和术语通常更稳，Apple 留作兜底。
+                var chain: [ProviderKind] = [.tencent, .google, .mymemory]
+                if appleAvailable { chain.append(.apple) }
+                return .success(chain)
+            }
             var chain: [ProviderKind] = []
             if appleAvailable { chain.append(.apple) }
             chain.append(contentsOf: [.tencent, .mymemory, .google])
@@ -193,15 +208,15 @@ enum ProviderKind: Equatable {
             throw ProviderError(message: "需要 macOS 26 及以上系统")
 #endif
         case .tencent:
-            return try await translateInChunks(text, limit: 1800) { chunk in
+            return try await translateInChunks(text, limit: 1800, direction: direction) { chunk in
                 try await Self.tencent(chunk, session: session, direction: direction)
             }
         case .mymemory:
-            return try await translateInChunks(text, limit: 420) { chunk in
+            return try await translateInChunks(text, limit: 420, direction: direction) { chunk in
                 try await Self.myMemory(chunk, session: session, direction: direction)
             }
         case .google:
-            return try await translateInChunks(text, limit: 1500) { chunk in
+            return try await translateInChunks(text, limit: 1500, direction: direction) { chunk in
                 try await Self.google(chunk, session: session, direction: direction)
             }
         }
@@ -209,6 +224,7 @@ enum ProviderKind: Equatable {
 
     private func translateInChunks(_ text: String,
                                    limit: Int,
+                                   direction: TranslationDirection,
                                    _ work: (String) async throws -> String) async throws -> String {
         let chunks = TextChunker.chunks(text, limit: limit)
         guard chunks.count <= SecurityPolicy.maxChunks else {
@@ -221,8 +237,24 @@ enum ProviderKind: Equatable {
             try Task.checkCancellation()
             parts.append(try await work(chunk))
         }
-        let joiner = text.contains("\n") ? "\n" : ""
-        return parts.joined(separator: joiner)
+        return Self.joinParts(parts, source: text, direction: direction)
+    }
+
+    /// 拼接分块译文：中译英用空格/换行，英译中用空串，避免出现「English.Select」这种粘连。
+    static func joinParts(_ parts: [String],
+                          source: String,
+                          direction: TranslationDirection) -> String {
+        guard parts.count > 1 else { return parts.first ?? "" }
+        let separator: String
+        if source.contains("\n") {
+            separator = "\n"
+        } else if direction == .zhToEn {
+            separator = " "
+        } else {
+            separator = ""
+        }
+        let cleaned = parts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return cleaned.filter { !$0.isEmpty }.joined(separator: separator)
     }
 
     // 腾讯翻译（transmart）免费 Web 接口，国内直连可用。
@@ -441,8 +473,9 @@ enum TextChunker {
             if unit.count > limit {
                 var rest = unit
                 while rest.count > limit {
-                    let index = rest.index(rest.startIndex, offsetBy: limit)
-                    output.append(String(rest[..<index]))
+                    let index = TextChunker.splitIndex(in: rest, limit: limit)
+                    let head = String(rest[..<index])
+                    if !head.isEmpty { output.append(head) }
                     rest = String(rest[index...])
                 }
                 current += rest
@@ -452,6 +485,26 @@ enum TextChunker {
         }
         if !current.isEmpty { output.append(current) }
         return output.isEmpty ? [text] : output
+    }
+
+    /// 超长句子的切分点：优先标点，其次空格，绝不从单词/汉字词中间切开。
+    static func splitIndex(in text: String, limit: Int) -> String.Index {
+        let hard = text.index(text.startIndex, offsetBy: min(limit, text.count))
+        guard hard > text.startIndex else { return hard }
+        let softLimit = text.index(text.startIndex, offsetBy: max(0, limit - 1))
+
+        let punctuations: Set<Character> = ["，", ",", "、", "：", ":", "）", ")", "」", "”", " "]
+        var index = softLimit
+        while index > text.startIndex {
+            let character = text[index]
+            if punctuations.contains(character) {
+                return text.index(after: index)
+            }
+            index = text.index(before: index)
+        }
+
+        // 没有标点/空格：退化为硬切（只能尽量不丢字）。
+        return hard
     }
 }
 

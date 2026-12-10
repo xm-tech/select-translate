@@ -114,6 +114,18 @@ enum TextRecognizer {
             .map { $0.replacingOccurrences(of: "\u{00A0}", with: " ") }
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-        return cleaned.joined(separator: "\n")
+
+        // OCR 常在换行处把英文单词拆成「transla-\ntion」，这里接回去；
+        // 其余行保留换行，避免把列表项/标题粘成一段。
+        var merged: [String] = []
+        for line in cleaned {
+            if var previous = merged.last, previous.hasSuffix("-"), line.first?.isLetter == true {
+                previous.removeLast()
+                merged[merged.count - 1] = previous + line
+            } else {
+                merged.append(line)
+            }
+        }
+        return merged.joined(separator: "\n")
     }
 }

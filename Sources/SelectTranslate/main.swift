@@ -13,6 +13,11 @@ if arguments.contains("--security-selftest") {
     exit(0)
 }
 
+if let index = arguments.firstIndex(of: "--quality"), index + 1 < arguments.count {
+    SelfTest.runQualityCompare(path: arguments[index + 1])
+    exit(0)
+}
+
 if arguments.contains("--selftest") {
     SelfTest.runTranslationCLI()
     exit(0)
