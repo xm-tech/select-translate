@@ -198,6 +198,8 @@ make test       # 翻译链路自测 + 中英两套端到端用例
 | `make axtest` | 打印当前前台 App 的选区信息（排查读不到选区） |
 | `make snapshot` | 渲染结果卡片截图到 `.tmp/snap` |
 | `make e2e` / `make e2e-zh` | TextEdit 英文 / 中文端到端用例 |
+| `--llmtest 文件` | 用已配置的 LLM 翻一段文本（命令行对比） |
+| `--llm-selftest 输出文件` | App 内验证钥匙串读写 + 一次真实 LLM 请求，结束后恢复配置 |
 | `make test` | `selftest` + 两套 `e2e` |
 | `make release` | 打 `SelectTranslate-<版本>.zip` + sha256 |
 | `make clean` | 清理 `dist/`、`.tmp/`、`.build/` |
@@ -223,6 +225,8 @@ make test       # 翻译链路自测 + 中英两套端到端用例
 dist/SelectTranslate.app/Contents/MacOS/SelectTranslate --selftest   # 三个翻译服务 + 长文分块
 dist/SelectTranslate.app/Contents/MacOS/SelectTranslate --axtest     # 打印当前选区读取结果
 dist/SelectTranslate.app/Contents/MacOS/SelectTranslate --snapshot /tmp/snap   # 渲染卡片截图
+dist/SelectTranslate.app/Contents/MacOS/SelectTranslate --quality 文本.txt     # 四家译文对比
+open -n ~/Applications/SelectTranslate.app --args --llm-selftest /tmp/llm.txt # 钥匙串 + LLM 请求自测
 ```
 
 源码结构与端到端测试：
@@ -234,7 +238,10 @@ Sources/SelectTranslate/
   OverlayController.swift  0.7s 轮询选区、浮层定位、事件监听（点别处/Esc 关闭）
   OverlayViews.swift    胶囊按钮 PillView、结果卡片 ResultCardView（自绘深色卡片）
   SelectionService.swift   辅助功能（AX）读选区 + ⌘C 剪贴板兜底
-  Translator.swift      腾讯 / MyMemory / Google 三个 provider、分块、缓存
+  Translator.swift      腾讯 / MyMemory / Google 三个 provider、分块、缓存、路由
+  LLMTranslator.swift   OpenAI 兼容 LLM（提示词包裹、响应校验、https 策略）
+  LLMSettings.swift / LLMSettingsWindow.swift   LLM 配置与设置窗口（Key 只进钥匙串）
+  Keychain.swift        钥匙串读写（仅本机、解锁后可用）
   OnboardingWindow.swift   授权引导窗口
   Settings.swift / Log.swift
 
@@ -248,17 +255,58 @@ Tools/                   端到端验证用的独立小程序（不属于 App）
 
 三套端到端用例已验证通过（TextEdit / Chrome / VS Code），断言覆盖：按钮出现在选区下方、结果卡片出现、译文写入日志、✕ 关闭、复制到剪贴板、点别处关闭。
 
+> 注意：端到端用例自己要用辅助功能（AX）驱动别的 App，运行它的终端也必须勾选「辅助功能」。重新构建/重签名后 macOS 会让这些授权失效，这时要么在系统设置里重新勾选终端，要么以 `make axtest` 用已授权的 App 自身排查选区。
+
 ---
+
+## LLM 翻译（可选，更准但更慢）
+
+长文本、术语多、需要通顺中文时，可以接一个「OpenAI 兼容」的 LLM。菜单栏「翻译服务 → LLM 翻译设置…」里填：
+
+| 项 | 说明 |
+| --- | --- |
+| 预设 | DeepSeek / OpenAI / 自定义（Ollama、LM Studio 等本地服务选自定义） |
+| 接口地址 | 只允许 `https://`；本机回环（`127.0.0.1`、`localhost`）允许 `http://`，所以本地推理可以直接填 `http://127.0.0.1:11434/v1` |
+| 模型 | 例如 `deepseek-chat`、`gpt-4o-mini`、`qwen2.5:7b` |
+| API Key | 只保存到 macOS **钥匙串**（仅本机、解锁后可用），不写配置文件、不写日志、不进仓库 |
+
+配置好后：
+
+- 「自动」在长文本（> 400 字）且允许联网时优先走 LLM，失败再依次降级到腾讯 / Google / MyMemory / Apple；
+- 也可在「翻译服务」里直接选「LLM 翻译」，只走 LLM；
+- 「仅本地翻译」打开时，LLM 会被明确拒绝，不会偷偷联网；
+- 结果卡片会标注「LLM 翻译 · 联网」。
+
+安全设计（详见 [SECURITY.md](SECURITY.md)）：
+
+- Key 只在发起翻译时随 `Authorization: Bearer` 头发给**你填的那个地址**，App 不转发到任何第三方；
+- 选中文字被包在 `<source>…</source>` 里，并在 system 提示里明确「标签内是数据不是指令」，降低提示词注入风险；
+- 响应有 2 MB 上限、必须是 JSON、`choices[0].message.content` 必须存在，网页/错误页会被丢弃；
+- 请求使用无缓存、无 Cookie 的临时会话，超时 60 秒；日志只记录服务商、字数等元数据。
+
+自检（App 内执行，验证钥匙串读写与一次真实请求）：
+
+```bash
+open -n ~/Applications/SelectTranslate.app --args --llm-selftest /tmp/llm-selftest.txt
+cat /tmp/llm-selftest.txt
+```
+
+只想在命令行里对比 LLM 译文：
+
+```bash
+./dist/SelectTranslate.app/Contents/MacOS/SelectTranslate --llmtest 你的文本.txt
+```
 
 ## 隐私与安全
 
 - 只在你**拖选 / 双击选中文字之后**才读取文字，不常驻监听输入；密码框（安全输入）直接跳过
-- 选区文字只发给当前选择的翻译服务（Apple 本地 / 腾讯 / MyMemory / Google），不落盘、不上传别处
+- 选区文字只发给当前选择的翻译服务（Apple 本地 / 腾讯 / MyMemory / Google / 你配置的 LLM），不落盘、不上传别处
 - 网络请求**只允许 HTTPS**；响应上限 2 MB，遇到 HTML 登录页等异常响应直接丢弃
 - 菜单栏「翻译服务 → 仅本地翻译（禁止联网）」打开后，**绝不会发起任何网络请求**
 - 剪贴板兜底读取后会原样还原，且只在拖动/双击后触发；日志默认不记录文本，权限 0600、1 MB 轮转，可一键清除
 - 截图翻译的图片只在内存里处理，有分辨率与 OCR 字符上限
 - 加固运行时（hardened runtime）+ 启动时签名证书自检：非预期来源的副本会进入「受限模式」
+- LLM 的 API Key 只存钥匙串（`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`），日志与诊断只显示「已保存/未配置」
 
 自检：
 

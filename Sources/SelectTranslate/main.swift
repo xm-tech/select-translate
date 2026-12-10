@@ -18,6 +18,28 @@ if let index = arguments.firstIndex(of: "--quality"), index + 1 < arguments.coun
     exit(0)
 }
 
+if let index = arguments.firstIndex(of: "--llmtest"), index + 1 < arguments.count {
+    SelfTest.runLLMTest(path: arguments[index + 1])
+    exit(0)
+}
+
+if arguments.contains("--llmkey") {
+    let line = (readLine() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if line.isEmpty {
+        print("stdin 没有读到 Key")
+    } else {
+        LLMStore.apiKey = line
+        print("Key 已写入钥匙串：\(SecurityPolicy.redact(line))")
+    }
+    exit(0)
+}
+
+if let index = arguments.firstIndex(of: "--llm-selftest") {
+    let path = index + 1 < arguments.count ? arguments[index + 1] : "/tmp/llm-selftest.txt"
+    SelfTest.runLLMSelftest(report: path)
+    exit(0)
+}
+
 if arguments.contains("--selftest") {
     SelfTest.runTranslationCLI()
     exit(0)

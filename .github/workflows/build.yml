@@ -31,7 +31,10 @@ jobs:
         run: |
           set -euo pipefail
           echo "-- 不允许明文 HTTP 端点"
-          if grep -rnE '"http://' Sources/ | grep -v 'SelfTest.swift'; then echo "发现 http:// 端点"; exit 1; fi
+          # 只允许 https；本机回环（127.0.0.1 / localhost）允许 http，供 Ollama 等本地推理使用。
+          if grep -rnE '"http://' Sources/ | grep -v 'SelfTest.swift' | grep -vE '127\.0\.0\.1|localhost'; then
+            echo "发现非本机的 http:// 端点"; exit 1
+          fi
           echo "-- 不允许下载并执行远程代码（curl/wget/osascript/NSTask）"
           if grep -rnE '\b(curl|wget|osascript|NSTask)\b' Sources/; then echo "发现可疑执行入口"; exit 1; fi
           echo "-- 只允许通过 open 打开系统设置（唯一一次 Process()）"

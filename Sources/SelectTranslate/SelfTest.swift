@@ -139,6 +139,7 @@ enum SelfTest {
     private static func providerKey(_ kind: ProviderKind) -> String {
         switch kind {
         case .apple: return "apple"
+        case .llm: return "llm"
         case .tencent: return "tencent"
         case .mymemory: return "mymemory"
         case .google: return "google"
@@ -209,7 +210,50 @@ enum SelfTest {
               (try? ProviderPlan.plan(preferred: .auto, appleAvailable: true, networkAllowed: true,
                                       textLength: 2000, preferQuality: false).get())?.first == .apple)
 
-        // 7. 日志：0600、可清除、关闭诊断日志后不写 info
+        // 7. LLM：地址策略 / 脱敏 / 提示词包裹 / 响应解析 / 钥匙串
+        check("只放行 https 与本机 http",
+              SecurityPolicy.isAllowedEndpoint(URL(string: "https://api.deepseek.com/v1"))
+              && !SecurityPolicy.isAllowedEndpoint(URL(string: "http://example.com/v1"))
+              && !SecurityPolicy.isAllowedEndpoint(URL(string: "ftp://127.0.0.1/v1"))
+              && SecurityPolicy.isAllowedEndpoint(URL(string: "http://127.0.0.1:11434/v1"))
+              && SecurityPolicy.isAllowedEndpoint(URL(string: "http://localhost:1234/v1")))
+        let redacted = SecurityPolicy.redact("sk-abcdef123456")
+        check("API Key 脱敏", !redacted.contains("abcdef") && redacted.hasSuffix("3456"), redacted)
+
+        let llmBody = LLMTranslator.requestBody(text: "Hello, world.", direction: .enToZh, model: "deepseek-chat")
+        let bodyText = String(data: llmBody, encoding: .utf8) ?? ""
+        check("LLM 请求包裹 <source> 并带模型",
+              bodyText.contains("<source>") && bodyText.contains("deepseek-chat") && bodyText.contains("Hello, world."))
+        check("LLM 请求体不含任何 Key", !bodyText.lowercased().contains("authorization") && !bodyText.contains("sk-"))
+
+        let okJSON = #"{"choices":[{"message":{"role":"assistant","content":"你好，世界。"}}]}"#.data(using: .utf8) ?? Data()
+        check("LLM 解析 choices[0].message.content",
+              (try? LLMTranslator.parseResponse(okJSON)) == "你好，世界。")
+        check("LLM 拒绝非 JSON",
+              (try? LLMTranslator.parseResponse(Data("not json".utf8))) == nil)
+        check("LLM 拒绝网页响应",
+              SecurityPolicy.looksLikeHTML(Data("<!DOCTYPE html><html>".utf8)))
+        check("LLM 优先走在线链路（长文本）",
+              (try? ProviderPlan.plan(preferred: .auto, appleAvailable: true, networkAllowed: true,
+                                      textLength: 2000, preferQuality: true, llmReady: true).get())?.first == .llm)
+        check("仅本地模式拒绝 LLM",
+              (try? ProviderPlan.plan(preferred: .llm, appleAvailable: true, networkAllowed: false,
+                                      textLength: 100, preferQuality: true, llmReady: true).get()) == nil)
+
+        // 钥匙串读写删（沙箱/未解锁环境返回失败则跳过，不误报）
+        let keychainAccount = "selftest-key"
+        if Keychain.set("sk-selftest-123456", account: keychainAccount) {
+            let readBack = Keychain.get(account: keychainAccount)
+            Keychain.delete(account: keychainAccount)
+            check("钥匙串可读写删", readBack == "sk-selftest-123456" && Keychain.get(account: keychainAccount) == nil)
+        } else {
+            print("  SKIP  钥匙串不可用（未解锁/沙箱），跳过读写测试（status=\(Keychain.lastStatus)）")
+        }
+        check("Key 不写 UserDefaults",
+              UserDefaults.standard.string(forKey: "apiKey") == nil
+              && UserDefaults.standard.string(forKey: "llmApiKey") == nil)
+
+        // 8. 日志：0600、可清除、关闭诊断日志后不写 info
         Log.clear()
         Log.info("security-selftest-marker")
         usleep(250_000)
@@ -247,6 +291,67 @@ enum SelfTest {
         }
 
         print(failures == 0 ? "== 全部通过 ==" : "== 有 \(failures) 项失败 ==")
+    }
+
+    // MARK: - LLM 命令行
+
+    static func runLLMTest(path: String) {
+        guard let raw = try? String(contentsOfFile: path, encoding: .utf8) else {
+            print("无法读取文件：\(path)")
+            return
+        }
+        let text = SecurityPolicy.clamp(raw.trimmingCharacters(in: .whitespacesAndNewlines),
+                                        to: Settings.maxCharacters)
+        let direction = TranslationDirection.detect(text)
+        print("== LLM 翻译测试 ==")
+        print("配置：\(LLMStore.hostDescription) · \(LLMStore.model) · Key\(LLMStore.hasKey ? "已保存" : "未配置")")
+        let start = Date()
+        let outcome = runQualityTranslate(text: text, provider: .llm, direction: direction, timeout: 120)
+        print("耗时 \(Int(Date().timeIntervalSince(start) * 1000))ms")
+        print(outcome)
+    }
+
+    // MARK: - LLM 钥匙串 + 网络自测（必须用 .app 启动，终端子进程没有钥匙串权限）
+
+    static func runLLMSelftest(report path: String) {
+        var lines: [String] = []
+        func say(_ line: String) { lines.append(line); print(line) }
+
+        say("== LLM 自测 ==")
+        let account = "selftest-key"
+        let sample = "sk-selftest-123456"
+        let saved = Keychain.set(sample, account: account)
+        say("keychain set=\(saved) status=\(Keychain.lastStatus)")
+        let readBack = Keychain.get(account: account)
+        say("keychain read=\(readBack == sample ? "OK" : "MISMATCH")")
+        let deleted = Keychain.delete(account: account)
+        say("keychain delete=\(deleted) read-after=\(Keychain.get(account: account) == nil ? "nil" : "still-there")")
+
+        // 记录并恢复，自测不得污染用户配置。
+        let previousKey = LLMStore.apiKey
+        let previousPreset = LLMStore.presetID
+        let previousEndpoint = LLMStore.endpoint
+        let previousModel = LLMStore.model
+        let previousEnabled = LLMStore.enabled
+        LLMStore.apiKey = "sk-test-123456"
+        LLMStore.presetID = "custom"
+        LLMStore.endpoint = "http://127.0.0.1:18080/v1"
+        LLMStore.model = "test-model"
+        LLMStore.enabled = true
+        say("configured=\(LLMStore.isConfigured()) host=\(LLMStore.hostDescription)")
+
+        let start = Date()
+        let outcome = runQualityTranslate(text: "Hello, world.", provider: .llm, direction: .enToZh, timeout: 30)
+        say("translate \(Int(Date().timeIntervalSince(start) * 1000))ms -> \(outcome)")
+
+        LLMStore.apiKey = previousKey
+        LLMStore.presetID = previousPreset
+        LLMStore.endpoint = previousEndpoint.isEmpty ? "" : previousEndpoint
+        LLMStore.model = previousModel.isEmpty ? "" : previousModel
+        LLMStore.enabled = previousEnabled
+        if previousEndpoint.isEmpty { UserDefaults.standard.removeObject(forKey: "llmEndpoint") }
+        if previousModel.isEmpty { UserDefaults.standard.removeObject(forKey: "llmModel") }
+        try? lines.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
     }
 
     // MARK: - 辅助功能探针（命令行）

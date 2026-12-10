@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var onboarding: OnboardingWindow?
 #if !NO_APPLE_TRANSLATION
     private var appleLanguageWindow: NSWindow?
+    private var llmSettingsWindow: LLMSettingsWindowController?
 #endif
     private var permissionTimer: Timer?
     private let selectionService = SelectionService()
@@ -50,6 +51,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             OverlayController.shared.start()
         }
         registerScreenshotHotKey()
+
+        if CommandLine.arguments.contains("--llm-settings") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                self?.openLLMSettings()
+            }
+        }
 
         if !selectionService.isTrusted {
             showOnboarding()
@@ -155,6 +162,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         qualityItem.state = Settings.preferQuality ? .on : .off
         providerMenu.addItem(qualityItem)
         providerMenu.addItem(.separator())
+
+        let llmSettings = NSMenuItem(title: "LLM 翻译设置…",
+                                     action: #selector(openLLMSettings),
+                                     keyEquivalent: "")
+        llmSettings.target = self
+        providerMenu.addItem(llmSettings)
+        providerMenu.addItem(.separator())
         for choice in ProviderChoice.allCases where choice.isSupportedInThisBuild {
             let item = NSMenuItem(title: choice.displayName,
                                   action: #selector(selectProvider(_:)),
@@ -227,6 +241,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggleNetworkTranslation() {
         Settings.networkTranslation.toggle()
         Log.info("networkTranslation=\(Settings.networkTranslation)")
+    }
+
+    @objc private func openLLMSettings() {
+        Log.info("open llm settings")
+        if llmSettingsWindow == nil {
+            llmSettingsWindow = LLMSettingsWindowController()
+        }
+        llmSettingsWindow?.show()
+        Log.info("llm settings visible=\(llmSettingsWindow?.isVisible ?? false) windows=\(NSApp.windows.count)")
     }
 
     @objc private func togglePreferQuality() {
@@ -351,6 +374,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             lines.append("屏幕录制权限：\(ScreenRecordingPermission.isGranted ? "已授权" : "未授权（截图翻译不可用）")")
             lines.append("日志文件：\(Log.path ?? "unknown")（\(Log.sizeBytes) 字节，权限 0600）")
             lines.append("联网翻译：\(Settings.networkTranslation ? "允许（仅本地开关未开启）" : "已禁止（仅本地）")")
+            lines.append("LLM：\(LLMStore.hostDescription) · \(LLMStore.model) · 开关\(LLMStore.enabled ? "开" : "关") · Key\(LLMStore.hasKey ? "已保存" : "未配置")")
             lines.append("质量优先：\(Settings.preferQuality ? "开（长文本先走在线）" : "关（始终优先本地）")")
             lines.append("签名状态：\(SecurityCheck.signingSummary())")
             lines.append("运行模式：\(OverlayController.shared.isBlockedForIntegrity ? "受限（签名不符）" : "正常")")

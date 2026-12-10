@@ -101,7 +101,8 @@ final class Translator {
                                  appleAvailable: appleAvailable,
                                  networkAllowed: Settings.networkTranslation,
                                  textLength: textLength,
-                                 preferQuality: Settings.preferQuality) {
+                                 preferQuality: Settings.preferQuality,
+                                 llmReady: LLMTranslator.isReady()) {
         case .success(let kinds):
             if !Settings.networkTranslation, preferred != .auto, preferred != .apple {
                 Log.info("network disabled, fallback to apple for provider=\(preferred.rawValue)")
@@ -141,8 +142,12 @@ enum ProviderPlan {
                      appleAvailable: Bool,
                      networkAllowed: Bool,
                      textLength: Int = 0,
-                     preferQuality: Bool = true) -> Result<[ProviderKind], ProviderPlanError> {
+                     preferQuality: Bool = true,
+                     llmReady: Bool = false) -> Result<[ProviderKind], ProviderPlanError> {
         if !networkAllowed {
+            if preferred == .llm {
+                return .failure(ProviderPlanError(message: "已开启「仅本地翻译」，LLM 属于联网服务，已拒绝"))
+            }
             if preferred == .auto || preferred == .apple {
                 guard appleAvailable else {
                     return .failure(ProviderPlanError(message: "已开启「仅本地翻译」，但 Apple 中文语言包还没装好"))
@@ -159,8 +164,10 @@ enum ProviderPlan {
         case .auto:
             let longText = textLength > qualityThreshold
             if preferQuality, longText {
-                // 长文本：在线 NMT 的上下文和术语通常更稳，Apple 留作兜底。
-                var chain: [ProviderKind] = [.tencent, .google, .mymemory]
+                // 长文本：LLM（若已配置）→ 在线 NMT → Apple 兜底。
+                var chain: [ProviderKind] = []
+                if llmReady { chain.append(.llm) }
+                chain.append(contentsOf: [.tencent, .google, .mymemory])
                 if appleAvailable { chain.append(.apple) }
                 return .success(chain)
             }
@@ -169,6 +176,11 @@ enum ProviderPlan {
             chain.append(contentsOf: [.tencent, .mymemory, .google])
             return .success(chain)
         case .apple: return .success([.apple])
+        case .llm:
+            guard llmReady else {
+                return .failure(ProviderPlanError(message: "还没配置好 LLM（菜单：翻译服务 → LLM 翻译设置…）"))
+            }
+            return .success([.llm])
         case .tencent: return .success([.tencent])
         case .mymemory: return .success([.mymemory])
         case .google: return .success([.google])
@@ -180,6 +192,7 @@ enum ProviderPlan {
 
 enum ProviderKind: Equatable {
     case apple
+    case llm
     case tencent
     case mymemory
     case google
@@ -187,6 +200,7 @@ enum ProviderKind: Equatable {
     var displayName: String {
         switch self {
         case .apple: return "Apple 本地翻译"
+        case .llm: return "LLM 翻译"
         case .tencent: return "腾讯翻译"
         case .mymemory: return "MyMemory"
         case .google: return "Google"
@@ -198,6 +212,8 @@ enum ProviderKind: Equatable {
 
     func translate(_ text: String, session: URLSession, direction: TranslationDirection) async throws -> String {
         switch self {
+        case .llm:
+            return try await LLMTranslator.translate(text, direction: direction)
         case .apple:
 #if NO_APPLE_TRANSLATION
             throw ProviderError(message: "当前构建未包含 Apple 本地翻译（编译时 SDK 低于 macOS 26）")

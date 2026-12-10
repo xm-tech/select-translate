@@ -6,6 +6,7 @@ enum ProviderChoice: String, CaseIterable {
     case tencent
     case mymemory
     case google
+    case llm
 
     var displayName: String {
         switch self {
@@ -14,6 +15,7 @@ enum ProviderChoice: String, CaseIterable {
         case .tencent: return "腾讯翻译"
         case .mymemory: return "MyMemory"
         case .google: return "Google（需代理）"
+        case .llm: return "LLM 翻译（DeepSeek 等，慢但更准）"
         }
     }
 
@@ -24,6 +26,7 @@ enum ProviderChoice: String, CaseIterable {
         case .tencent: return "腾讯翻译"
         case .mymemory: return "MyMemory"
         case .google: return "Google"
+        case .llm: return "LLM"
         }
     }
 

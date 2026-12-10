@@ -27,6 +27,27 @@ enum SecurityPolicy {
         return scheme == "https" && !(url.host?.isEmpty ?? true)
     }
 
+
+    /// LLM 等自建服务允许的地址：https 任意主机；或 http 但必须是本机回环。
+    /// 本地推理（Ollama/LM Studio）常用 http://127.0.0.1:11434，放行它但不放行公网 http。
+    static func isAllowedEndpoint(_ url: URL?) -> Bool {
+        guard let url, let host = url.host?.lowercased(), !host.isEmpty else { return false }
+        switch url.scheme?.lowercased() {
+        case "https":
+            return true
+        case "http":
+            return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+        default:
+            return false
+        }
+    }
+
+    /// 日志/错误里展示 Key 时只留头尾，避免整串泄露。
+    static func redact(_ secret: String) -> String {
+        guard secret.count > 8 else { return "***" }
+        return "\(secret.prefix(3))…\(secret.suffix(4))"
+    }
+
     static func clamp(_ text: String, to limit: Int) -> String {
         guard limit > 0, text.count > limit else { return text }
         return String(text.prefix(limit))
