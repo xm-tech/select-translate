@@ -4,9 +4,9 @@ import Carbon.HIToolbox
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem?
     private var onboarding: OnboardingWindow?
+    private var llmSettingsWindow: LLMSettingsWindowController?
 #if !NO_APPLE_TRANSLATION
     private var appleLanguageWindow: NSWindow?
-    private var llmSettingsWindow: LLMSettingsWindowController?
 #endif
     private var permissionTimer: Timer?
     private let selectionService = SelectionService()
