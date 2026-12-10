@@ -108,6 +108,17 @@ enum LLMStore {
         }
     }
 
+    /// 删除旧 service（`com.maxion.selecttranslate.llm`）里的历史条目。
+    /// 新代码不再读取它们；删除操作本身可能触发一次系统授权框，属正常现象。
+    @discardableResult
+    static func purgeLegacyKeys() -> Int {
+        var deleted = 0
+        for service in Keychain.legacyServices where Keychain.delete(account: keyAccount, service: service) {
+            deleted += 1
+        }
+        return deleted
+    }
+
     static func clearKey() {
         Keychain.clearAll(account: keyAccount)
         cachedKey = nil

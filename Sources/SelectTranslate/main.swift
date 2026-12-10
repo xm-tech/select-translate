@@ -23,6 +23,12 @@ if let index = arguments.firstIndex(of: "--llmtest"), index + 1 < arguments.coun
     exit(0)
 }
 
+if arguments.contains("--llm-purge-legacy") {
+    let deleted = LLMStore.purgeLegacyKeys()
+    print("已删除 \(deleted) 个旧 service 条目（若系统弹出授权框，点「允许」后才会真正删除）")
+    exit(0)
+}
+
 if arguments.contains("--llm-clear-key") {
     LLMStore.clearKey()
     print("已清除 LLM API Key（含旧 service 的历史条目），下次打开菜单不会再触发钥匙串授权框")

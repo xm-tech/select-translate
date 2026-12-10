@@ -68,8 +68,13 @@ printf 'APPL????' > "$BUNDLE/Contents/PkgInfo"
 
 # 本地稳定签名身份：用自签名证书签名后，App 的「指定要求」由证书决定，
 # 重建不会改变身份，系统授权（辅助功能/屏幕录制）不会因为更新而失效。
-SIGNING_KEYCHAIN="${SIGNING_KEYCHAIN:-$ROOT/.signing/signing.keychain-db}"
-SIGNING_KEY_PASS="${SIGNING_KEY_PASS:-selecttranslate-local}"
+# 签名身份放在仓库之外：任何能读仓库的人都不应拿到签名私钥。
+SIGNING_DIR="${SIGNING_DIR:-$HOME/Library/Application Support/SelectTranslate/signing}"
+SIGNING_KEYCHAIN="${SIGNING_KEYCHAIN:-$SIGNING_DIR/signing.keychain-db}"
+if [[ -z "${SIGNING_KEY_PASS:-}" ]]; then
+    # keychain 密码本身也存在登录钥匙串里，脚本不落明文。
+    SIGNING_KEY_PASS="$(security find-generic-password -s com.maxion.selecttranslate.signing -a keychain-password -w 2>/dev/null || true)"
+fi
 SIGNING_CERT_NAME="${SIGNING_CERT_NAME:-SelectTranslate Local Signing}"
 SIGNING_HASH=""
 if [[ -f "$SIGNING_KEYCHAIN" ]]; then
