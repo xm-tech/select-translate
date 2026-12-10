@@ -148,25 +148,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let providerRoot = NSMenuItem(title: "翻译服务", action: nil, keyEquivalent: "")
         let providerMenu = NSMenu()
+        // 逐项控制可用性：置灰必须关掉自动使能。
+        providerMenu.autoenablesItems = false
+        let routeItem = NSMenuItem(title: "当前生效：\(ProviderPlan.effectiveRoute(preferred: Settings.provider, networkAllowed: Settings.networkTranslation, llmReady: LLMTranslator.isReady()))",
+                                   action: nil,
+                                   keyEquivalent: "")
+        routeItem.isEnabled = false
+        providerMenu.addItem(routeItem)
+        providerMenu.addItem(.separator())
         let offlineItem = NSMenuItem(title: "仅本地翻译（禁止联网）",
                                      action: #selector(toggleNetworkTranslation),
                                      keyEquivalent: "")
         offlineItem.target = self
         offlineItem.state = Settings.networkTranslation ? .off : .on
+        offlineItem.isEnabled = true
         providerMenu.addItem(offlineItem)
-
-        let qualityItem = NSMenuItem(title: "质量优先：长文本走在线服务",
-                                     action: #selector(togglePreferQuality),
-                                     keyEquivalent: "")
-        qualityItem.target = self
-        qualityItem.state = Settings.preferQuality ? .on : .off
-        providerMenu.addItem(qualityItem)
         providerMenu.addItem(.separator())
 
         let llmSettings = NSMenuItem(title: "LLM 翻译设置…",
                                      action: #selector(openLLMSettings),
                                      keyEquivalent: "")
         llmSettings.target = self
+        llmSettings.isEnabled = true
         providerMenu.addItem(llmSettings)
         providerMenu.addItem(.separator())
         for choice in ProviderChoice.allCases where choice.isSupportedInThisBuild {
@@ -176,6 +179,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.target = self
             item.representedObject = choice.rawValue
             item.state = Settings.provider == choice ? .on : .off
+            let networkChoice = choice == .tencent || choice == .mymemory || choice == .google || choice == .llm
+            let blockedByLocalOnly = !Settings.networkTranslation && networkChoice
+            item.isEnabled = !blockedByLocalOnly
+            if blockedByLocalOnly {
+                item.title += "（仅本地已禁用）"
+            }
             providerMenu.addItem(item)
         }
 #if !NO_APPLE_TRANSLATION
@@ -240,6 +249,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleNetworkTranslation() {
         Settings.networkTranslation.toggle()
+        // 打开「仅本地」时，如果当前指定的是联网服务，直接切回 Apple，避免「显示腾讯、实际用 Apple」。
+        if !Settings.networkTranslation {
+            switch Settings.provider {
+            case .tencent, .mymemory, .google, .llm:
+                Settings.provider = .apple
+                Log.info("local only: provider switched to apple")
+            default:
+                break
+            }
+        }
         Log.info("networkTranslation=\(Settings.networkTranslation)")
     }
 
@@ -250,11 +269,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         llmSettingsWindow?.show()
         Log.info("llm settings visible=\(llmSettingsWindow?.isVisible ?? false) windows=\(NSApp.windows.count)")
-    }
-
-    @objc private func togglePreferQuality() {
-        Settings.preferQuality.toggle()
-        Log.info("preferQuality=\(Settings.preferQuality)")
     }
 
     @objc private func clearLog() {
@@ -375,7 +389,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             lines.append("日志文件：\(Log.path ?? "unknown")（\(Log.sizeBytes) 字节，权限 0600）")
             lines.append("联网翻译：\(Settings.networkTranslation ? "允许（仅本地开关未开启）" : "已禁止（仅本地）")")
             lines.append("LLM：\(LLMStore.hostDescription) · \(LLMStore.model) · 开关\(LLMStore.enabled ? "开" : "关") · Key\(LLMStore.hasKey ? "已保存" : "未配置")")
-            lines.append("质量优先：\(Settings.preferQuality ? "开（长文本先走在线）" : "关（始终优先本地）")")
+            lines.append("生效路由：\(ProviderPlan.effectiveRoute(preferred: Settings.provider, networkAllowed: Settings.networkTranslation, llmReady: LLMTranslator.isReady()))")
             lines.append("签名状态：\(SecurityCheck.signingSummary())")
             lines.append("运行模式：\(OverlayController.shared.isBlockedForIntegrity ? "受限（签名不符）" : "正常")")
 

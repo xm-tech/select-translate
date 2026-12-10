@@ -101,7 +101,6 @@ final class Translator {
                                  appleAvailable: appleAvailable,
                                  networkAllowed: Settings.networkTranslation,
                                  textLength: textLength,
-                                 preferQuality: Settings.preferQuality,
                                  llmReady: LLMTranslator.isReady()) {
         case .success(let kinds):
             if !Settings.networkTranslation, preferred != .auto, preferred != .apple {
@@ -138,11 +137,37 @@ enum ProviderPlan {
     /// 长文本阈值：超过它就认为「质量优先」应改用在线服务。
     static let qualityThreshold = 400
 
+    /// 给人看的「当前生效」说明：菜单、诊断、自测共用，避免设置与行为不一致。
+    static func effectiveRoute(preferred: ProviderChoice,
+                               networkAllowed: Bool,
+                               llmReady: Bool) -> String {
+        if !networkAllowed {
+            if preferred == .llm {
+                return "仅本地 → Apple 本地（LLM 需要联网，已禁用）"
+            }
+            return "仅本地 → Apple 本地翻译"
+        }
+        switch preferred {
+        case .auto:
+            let online = llmReady ? "LLM → 腾讯 → Google → MyMemory → Apple" : "腾讯 → Google → MyMemory → Apple"
+            return "自动：短文本 → Apple 本地；长文本 → \(online)"
+        case .apple:
+            return "指定：Apple 本地翻译（离线）"
+        case .llm:
+            return llmReady ? "指定：LLM 翻译（联网）" : "指定：LLM（未配置 Key，翻译时会报错）"
+        case .tencent:
+            return "指定：腾讯翻译（联网）"
+        case .mymemory:
+            return "指定：MyMemory（联网）"
+        case .google:
+            return "指定：Google（联网，通常需要代理）"
+        }
+    }
+
     static func plan(preferred: ProviderChoice,
                      appleAvailable: Bool,
                      networkAllowed: Bool,
                      textLength: Int = 0,
-                     preferQuality: Bool = true,
                      llmReady: Bool = false) -> Result<[ProviderKind], ProviderPlanError> {
         if !networkAllowed {
             if preferred == .llm {
@@ -163,14 +188,15 @@ enum ProviderPlan {
         switch preferred {
         case .auto:
             let longText = textLength > qualityThreshold
-            if preferQuality, longText {
-                // 长文本：LLM（若已配置）→ 在线 NMT → Apple 兜底。
+            if longText {
+                // 长文本是「自动」的内置策略：质量优先，本地兜底。
                 var chain: [ProviderKind] = []
                 if llmReady { chain.append(.llm) }
                 chain.append(contentsOf: [.tencent, .google, .mymemory])
                 if appleAvailable { chain.append(.apple) }
                 return .success(chain)
             }
+            // 短文本：本地最快，失败再联网。
             var chain: [ProviderKind] = []
             if appleAvailable { chain.append(.apple) }
             chain.append(contentsOf: [.tencent, .mymemory, .google])

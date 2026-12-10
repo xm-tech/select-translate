@@ -145,11 +145,6 @@ enum Settings {
         set { defaults.set(newValue, forKey: "networkTranslation") }
     }
 
-    /// 质量优先：长文本且允许联网时，先走在线服务（腾讯/Google），短文本仍走本地。
-    static var preferQuality: Bool {
-        get { defaults.object(forKey: "preferQuality") as? Bool ?? true }
-        set { defaults.set(newValue, forKey: "preferQuality") }
-    }
 
     /// 是否写诊断日志（只记长度、服务商等元数据，不记选中文本）。
     static var diagnosticLogging: Bool {

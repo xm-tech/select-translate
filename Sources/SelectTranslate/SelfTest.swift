@@ -81,7 +81,7 @@ enum SelfTest {
                                         to: Settings.maxCharacters)
         let direction = TranslationDirection.detect(text)
         print("== 翻译质量对比 ==")
-        print("文本：\(path)（\(text.count) 字，方向 \(direction.badge)，质量优先=\(Settings.preferQuality)）")
+        print("文本：\(path)（\(text.count) 字，方向 \(direction.badge)）")
         print("原文：\(text.prefix(120))…")
         print("")
 
@@ -200,15 +200,22 @@ enum SelfTest {
               ProviderKind.joinParts(["Hello.", "World."], source: "你好。世界。", direction: .zhToEn) == "Hello. World.")
         check("英译中块间不补空格",
               ProviderKind.joinParts(["你好。", "世界。"], source: "Hello. World.", direction: .enToZh) == "你好。世界。")
-        check("质量优先时长文本先走在线",
+        check("自动：长文本先走在线",
               (try? ProviderPlan.plan(preferred: .auto, appleAvailable: true, networkAllowed: true,
-                                      textLength: 2000, preferQuality: true).get())?.first == .tencent)
-        check("短文本仍先走本地",
+                                      textLength: 2000).get())?.first == .tencent)
+        check("自动：短文本先走本地",
               (try? ProviderPlan.plan(preferred: .auto, appleAvailable: true, networkAllowed: true,
-                                      textLength: 100, preferQuality: true).get())?.first == .apple)
-        check("关闭质量优先后先走本地",
+                                      textLength: 100).get())?.first == .apple)
+        check("自动：长文本 Apple 兜底在最后",
               (try? ProviderPlan.plan(preferred: .auto, appleAvailable: true, networkAllowed: true,
-                                      textLength: 2000, preferQuality: false).get())?.first == .apple)
+                                      textLength: 2000).get())?.last == .apple)
+        check("指定服务商只看自己",
+              (try? ProviderPlan.plan(preferred: .tencent, appleAvailable: true, networkAllowed: true,
+                                      textLength: 2000).get()) == [.tencent])
+        check("生效路由文案：自动/仅本地/指定",
+              ProviderPlan.effectiveRoute(preferred: .auto, networkAllowed: true, llmReady: false).hasPrefix("自动")
+              && ProviderPlan.effectiveRoute(preferred: .tencent, networkAllowed: true, llmReady: false) == "指定：腾讯翻译（联网）"
+              && ProviderPlan.effectiveRoute(preferred: .tencent, networkAllowed: false, llmReady: false).contains("仅本地"))
 
         // 7. LLM：地址策略 / 脱敏 / 提示词包裹 / 响应解析 / 钥匙串
         check("只放行 https 与本机 http",
@@ -235,10 +242,10 @@ enum SelfTest {
               SecurityPolicy.looksLikeHTML(Data("<!DOCTYPE html><html>".utf8)))
         check("LLM 优先走在线链路（长文本）",
               (try? ProviderPlan.plan(preferred: .auto, appleAvailable: true, networkAllowed: true,
-                                      textLength: 2000, preferQuality: true, llmReady: true).get())?.first == .llm)
+                                      textLength: 2000, llmReady: true).get())?.first == .llm)
         check("仅本地模式拒绝 LLM",
               (try? ProviderPlan.plan(preferred: .llm, appleAvailable: true, networkAllowed: false,
-                                      textLength: 100, preferQuality: true, llmReady: true).get()) == nil)
+                                      textLength: 100, llmReady: true).get()) == nil)
 
         // 钥匙串读写删（沙箱/未解锁环境返回失败则跳过，不误报）
         let keychainAccount = "selftest-key"

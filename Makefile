@@ -11,7 +11,7 @@ APP_BIN := $(APP_DIR)/Contents/MacOS/$(APP_NAME)
 DIST_DIR := dist/$(APP_NAME).app
 DIST_BIN := $(DIST_DIR)/Contents/MacOS/$(APP_NAME)
 LOG := $(HOME)/Library/Logs/$(APP_NAME).log
-VERSION ?= 1.5
+VERSION ?= 1.6
 TARGET_ARCH ?= arm64
 SWIFT_FLAGS := -O -swift-version 5 -target $(TARGET_ARCH)-apple-macos13.0 -module-cache-path .tmp/modcache
 export VERSION TARGET_ARCH
