@@ -179,6 +179,13 @@ sleep 3
 
 if tail -5 "$LOG" | grep -q "launched trusted=true"; then
   echo "✅ 已重新授权：划词按钮应该恢复了（菜单栏图标 → 试试选中一段文字）"
+  PERMS=$("$BIN" --permissions 2>/dev/null || true)
+  if ! grep -q "屏幕录制：已授权" <<<"$PERMS"; then
+    echo ""
+    echo "ℹ️ 截图翻译（⌃⌥⌘T）还需要「屏幕录制」权限，这个系统不允许脚本代点："
+    echo "   系统设置 → 隐私与安全性 → 屏幕录制与系统录音 → 勾选「划词翻译」→ 重启 App"
+    open "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+  fi
 else
   echo "⚠️ 授权看起来还没生效，请手动检查：系统设置 → 隐私与安全性 → 设备控制与数据访问 → 划词翻译"
   exit 1

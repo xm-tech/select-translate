@@ -154,6 +154,7 @@ final class ResultCardView: NSView {
     // MARK: - 对外状态
 
     func configureLoading(appName: String, direction: TranslationDirection = .enToZh) {
+        titleLabel.stringValue = "翻译"
         appNameLabel.stringValue = appName
         updateDirection(direction)
         statusLabel.stringValue = "正在翻译…"
@@ -173,6 +174,7 @@ final class ResultCardView: NSView {
     }
 
     func configureSuccess(result: TranslationResult, appName: String) {
+        titleLabel.stringValue = "翻译"
         appNameLabel.stringValue = appName
         updateDirection(result.direction)
         plainText = result.translated
@@ -190,6 +192,7 @@ final class ResultCardView: NSView {
     }
 
     func configureFailure(message: String, appName: String, direction: TranslationDirection = .enToZh) {
+        titleLabel.stringValue = "翻译"
         appNameLabel.stringValue = appName
         updateDirection(direction)
         plainText = ""
@@ -202,6 +205,67 @@ final class ResultCardView: NSView {
         scrollView.isHidden = false
         applyText(message, color: errorTextColor)
         needsDisplay = true
+    }
+
+    // MARK: - 截图翻译
+
+    func configureScreenshotLoading(appName: String) {
+        configureLoading(appName: appName, direction: .auto)
+        titleLabel.stringValue = "截图翻译"
+        statusLabel.stringValue = "正在识别并翻译…"
+    }
+
+    func configureScreenshotSuccess(result: TranslationResult, appName: String, sourceText: String) {
+        titleLabel.stringValue = "截图翻译"
+        appNameLabel.stringValue = appName
+        updateDirection(result.direction)
+        plainText = result.translated
+        providerLabel.stringValue = "\(result.provider) · 截图 OCR"
+        providerLabel.isHidden = false
+        spinner.stopAnimation(nil)
+        spinner.isHidden = true
+        statusLabel.isHidden = true
+        retryButton.isHidden = true
+        copyButton.isHidden = false
+        copyButton.title = "复制"
+        scrollView.isHidden = false
+        applyScreenshot(source: sourceText, translation: result.translated)
+        needsDisplay = true
+    }
+
+    /// 截图模式：正文里先灰字显示识别出的原文，再显示译文（方便核对 OCR 是否识别对）。
+    private func applyScreenshot(source: String, translation: String) {
+        let width = Self.contentWidth - Self.padding * 2
+        let combined = NSMutableAttributedString()
+
+        let sourceParagraph = NSMutableParagraphStyle()
+        sourceParagraph.lineSpacing = 2
+        sourceParagraph.lineBreakMode = .byTruncatingTail
+        let sourceAttributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 11.5),
+            .foregroundColor: NSColor(calibratedWhite: 1, alpha: 0.42),
+            .paragraphStyle: sourceParagraph
+        ]
+        let trimmedSource = source.count > 400 ? String(source.prefix(400)) + "…" : source
+        combined.append(NSAttributedString(string: trimmedSource + "\n\n", attributes: sourceAttributes))
+
+        let bodyParagraph = NSMutableParagraphStyle()
+        bodyParagraph.lineSpacing = 4
+        bodyParagraph.lineBreakMode = .byWordWrapping
+        combined.append(NSAttributedString(string: translation, attributes: [
+            .font: bodyFont,
+            .foregroundColor: normalTextColor,
+            .paragraphStyle: bodyParagraph
+        ]))
+        textView.textStorage?.setAttributedString(combined)
+
+        let measured = combined.boundingRect(
+            with: NSSize(width: width, height: CGFloat.greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading]
+        ).height
+        contentHeight = max(ceil(measured) + 8, 24)
+        bodyHeight = min(max(contentHeight, 64), Self.maxBodyHeight + 90)
+        layoutCard()
     }
 
     private func updateDirection(_ direction: TranslationDirection) {

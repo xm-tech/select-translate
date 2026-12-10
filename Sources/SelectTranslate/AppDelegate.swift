@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem?
@@ -9,6 +10,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var permissionTimer: Timer?
     private let selectionService = SelectionService()
     private let menu = NSMenu()
+    private var hotKeyRef: EventHotKeyRef?
+    private var hotKeyHandlerRef: EventHandlerRef?
 
     // MARK: - 启动
 
@@ -25,10 +28,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.setActivationPolicy(.accessory)
         setupStatusItem()
         OverlayController.shared.start()
+        registerScreenshotHotKey()
 
         if !selectionService.isTrusted {
             showOnboarding()
             startPermissionWatch()
+            // 未授权时主动向系统登记一次，让「辅助功能」列表里立刻出现本 App，
+            // 用户只需在弹出的系统对话框里点「打开系统设置」再打开开关即可。
+            selectionService.promptForPermission()
         }
 #if !NO_APPLE_TRANSLATION
         if CommandLine.arguments.contains("--applepack") {
@@ -74,6 +81,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                        keyEquivalent: "")
         translateItem.target = self
         menu.addItem(translateItem)
+
+        let shotItem = NSMenuItem(title: "截图翻译…",
+                                  action: #selector(startScreenshotTranslation),
+                                  keyEquivalent: "t")
+        shotItem.keyEquivalentModifierMask = [.command, .option, .control]
+        shotItem.target = self
+        menu.addItem(shotItem)
         menu.addItem(.separator())
 
         let enableItem = NSMenuItem(title: "启用划词按钮",
@@ -231,12 +245,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func showAbout() {
         presentAlert(title: "划词翻译",
                      message: """
-                     版本 1.1
+                     版本 1.2
 
                      在任意 App 中选中文字，点「译」即可翻译：
                      · 选中英文 → 中文
                      · 选中中文 → 英文
                      方向默认自动判断，可在菜单栏「翻译方向」里锁定。
+
+                     截图翻译：按 ⌃⌥⌘T 框选图片上的文字 → OCR → 翻译（首次使用需授予「屏幕录制」权限）。
 
                      翻译服务（菜单栏「翻译服务」）：Apple 本地（离线）→ 腾讯 → MyMemory → Google，前一个失败自动降级。
                      日志：\(Log.path ?? "unknown")
@@ -278,6 +294,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             var lines: [String] = []
             let trusted = AXIsProcessTrusted()
             lines.append("辅助功能权限：\(trusted ? "已授权" : "未授权（读不到选区）")")
+            lines.append("屏幕录制权限：\(ScreenRecordingPermission.isGranted ? "已授权" : "未授权（截图翻译不可用）")")
             lines.append("日志文件：\(Log.path ?? "unknown")")
 
             if let app = NSWorkspace.shared.frontmostApplication {
@@ -335,6 +352,102 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     // MARK: - 授权引导
+
+    // MARK: - 截图翻译
+
+    /// 全局快捷键 ⌃⌥⌘T：任意 App 前台都能唤起框选。
+    private func registerScreenshotHotKey() {
+        var hotKeyID = EventHotKeyID(signature: OSType(0x53545253), id: 1) // 'STRS'
+        let modifiers = UInt32(cmdKey | optionKey | controlKey)
+        let status = RegisterEventHotKey(UInt32(kVK_ANSI_T), modifiers, hotKeyID,
+                                         GetApplicationEventTarget(), 0, &hotKeyRef)
+        if status != noErr {
+            Log.info("hotkey register failed status=\(status)")
+        } else {
+            Log.info("hotkey registered ⌃⌥⌘T")
+        }
+
+        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
+                                      eventKind: UInt32(kEventHotKeyPressed))
+        let userData = Unmanaged.passUnretained(self).toOpaque()
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, data -> OSStatus in
+            guard let data else { return noErr }
+            let delegate = Unmanaged<AppDelegate>.fromOpaque(data).takeUnretainedValue()
+            DispatchQueue.main.async { delegate.startScreenshotTranslation() }
+            return noErr
+        }, 1, &eventType, userData, &hotKeyHandlerRef)
+    }
+
+    @objc func startScreenshotTranslation() {
+        guard !RegionCaptureController.shared.isActive else { return }
+        guard ScreenRecordingPermission.isGranted else {
+            _ = ScreenRecordingPermission.request()
+            presentScreenRecordingGuide()
+            return
+        }
+        RegionCaptureController.shared.begin { [weak self] rect in
+            guard let rect, let self else { return }
+            self.captureAndTranslate(rect: rect)
+        }
+    }
+
+    private func captureAndTranslate(rect: CGRect) {
+        let cgRect = ScreenCapture.cgRect(fromAppKit: rect)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                let image = try ScreenCapture.capture(cgRect)
+                DispatchQueue.main.async {
+                    OverlayController.shared.translateScreenshot(image: image, rect: rect)
+                }
+            } catch {
+                let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                DispatchQueue.main.async {
+                    self?.presentSimpleAlert(title: "截图翻译失败", message: message)
+                }
+            }
+        }
+    }
+
+    private func presentScreenRecordingGuide() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "需要「屏幕录制」权限"
+        alert.informativeText = """
+        截图翻译要读取屏幕内容，需要你在系统设置里允许一次：
+
+        1. 系统设置 → 隐私与安全性 → 屏幕录制与系统录音
+        2. 勾选「划词翻译」
+        3. 重启 App（macOS 要求）后，按 ⌃⌥⌘T 或菜单栏「截图翻译…」即可
+        """
+        alert.addButton(withTitle: "打开系统设置")
+        alert.addButton(withTitle: "重启 App")
+        alert.addButton(withTitle: "稍后")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            ScreenRecordingPermission.openSettings()
+        case .alertSecondButtonReturn:
+            relaunchApp()
+        default:
+            break
+        }
+    }
+
+    private func presentSimpleAlert(title: String, message: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: "好")
+        alert.runModal()
+    }
+
+    private func relaunchApp() {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        task.arguments = ["-n", Bundle.main.bundleURL.path]
+        try? task.run()
+        NSApp.terminate(nil)
+    }
 
     private func showOnboarding() {
         let window = onboarding ?? OnboardingWindow()

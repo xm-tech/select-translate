@@ -71,6 +71,81 @@ enum SelfTest {
 
     // MARK: - 辅助功能探针（命令行）
 
+    // MARK: - 截图翻译 / OCR
+
+    static func runPermissionReport() {
+        print("== 权限 ==")
+        print("辅助功能：\(AXIsProcessTrusted() ? "已授权" : "未授权")")
+        print("屏幕录制：\(ScreenRecordingPermission.isGranted ? "已授权" : "未授权")")
+    }
+
+    static func runCaptureTest(x: Double, y: Double, width: Double, height: Double, output: String) {
+        do {
+            let image = try ScreenCapture.capture(CGRect(x: x, y: y, width: width, height: height))
+            let path = output as NSString
+            guard let destination = CGImageDestinationCreateWithURL(
+                URL(fileURLWithPath: path.expandingTildeInPath) as CFURL,
+                "public.png" as CFString, 1, nil
+            ) else {
+                print("FAIL 无法写文件")
+                return
+            }
+            CGImageDestinationAddImage(destination, image, nil)
+            guard CGImageDestinationFinalize(destination) else {
+                print("FAIL 写 PNG 失败")
+                return
+            }
+            print("OK captured \(image.width)x\(image.height) -> \(path.expandingTildeInPath)")
+        } catch {
+            print("FAIL \((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)")
+        }
+    }
+
+    /// --ocr <图片路径>：跑一次 OCR，再走一遍真实翻译链路，用于验证截图翻译的识别+翻译。
+    static func runOCRTest(path: String) {
+        let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            print("FAIL 无法读取图片：\(path)")
+            return
+        }
+        print("== OCR 测试 == 图片 \(image.width)x\(image.height)")
+
+        let started = Date()
+        let text: String
+        do {
+            text = try TextRecognizer.recognize(image)
+        } catch {
+            print("FAIL OCR：\((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)")
+            return
+        }
+        let ocrMillis = Int(Date().timeIntervalSince(started) * 1000)
+        print("识别耗时：\(ocrMillis)ms，\(text.count) 字符")
+        print("识别原文：\(trimmed(text))")
+        guard !text.isEmpty else { return }
+
+        let direction = TranslationDirection.detect(text)
+        print("方向判定：\(direction.displayName)")
+
+        let preferred = Settings.provider
+        var translationLine = "翻译结果：TIMEOUT"
+        var finished = false
+        Task {
+            do {
+                let result = try await Translator.shared.translate(text, preferred: preferred, direction: .auto)
+                translationLine = "翻译结果：[\(result.provider)] \(trimmed(result.translated))"
+            } catch {
+                translationLine = "翻译失败：\((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)"
+            }
+            finished = true
+        }
+        let deadline = Date().addingTimeInterval(40)
+        while !finished, Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05))
+        }
+        print(translationLine)
+    }
+
     static func runAccessibilityProbe() {
         print("== 辅助功能探针 ==")
         print("trusted=\(AXIsProcessTrusted())")
@@ -188,8 +263,55 @@ enum SelfTest {
                 )
                 card.frame = NSRect(x: 24, y: 24, width: cardSize.width, height: card.preferredSize.height)
                 capture("result-error.png") {
-                    window.orderOut(nil)
-                    completion()
+                    card.configureScreenshotSuccess(
+                        result: TranslationResult(
+                            translated: "在任何地方选择文本，都足以获得翻译。这句话故意写得长一些，方便拖拽框选。",
+                            provider: "Apple 本地翻译",
+                            direction: .enToZh
+                        ),
+                        appName: "截图",
+                        sourceText: "Selecting text anywhere on a Mac should be enough to get a translation. This sentence is intentionally long so that dragging across it produces a comfortable selection target."
+                    )
+                    canvas.setFrameSize(NSSize(width: canvasWidth, height: card.preferredSize.height + 200))
+                    window.setContentSize(canvas.frame.size)
+                    card.frame = NSRect(x: 24, y: 24, width: cardSize.width, height: card.preferredSize.height)
+                    capture("result-screenshot.png") {
+                        // 框选浮层预览：铺一层模拟「网页文字」，再叠加半透明遮罩和选区
+                        let overlayCanvas = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 560))
+                        overlayCanvas.wantsLayer = true
+                        overlayCanvas.layer?.backgroundColor = NSColor.white.cgColor
+                        for index in 0..<5 {
+                            let line = NSView(frame: NSRect(x: 90, y: 430 - CGFloat(index) * 52, width: 720, height: 18))
+                            line.wantsLayer = true
+                            line.layer?.backgroundColor = NSColor(calibratedWhite: 0.80, alpha: 1).cgColor
+                            line.layer?.cornerRadius = 3
+                            overlayCanvas.addSubview(line)
+                        }
+                        let captureView = RegionSelectionView(frame: overlayCanvas.bounds)
+                        captureView.setPreviewSelection(CGRect(x: 96, y: 372, width: 520, height: 118))
+                        overlayCanvas.addSubview(captureView)
+
+                        let overlayWindow = NSWindow(contentRect: overlayCanvas.frame,
+                                                     styleMask: .borderless,
+                                                     backing: .buffered,
+                                                     defer: false)
+                        overlayWindow.contentView = overlayCanvas
+                        overlayWindow.orderFrontRegardless()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            overlayCanvas.displayIfNeeded()
+                            if let rep = overlayCanvas.bitmapImageRepForCachingDisplay(in: overlayCanvas.bounds) {
+                                overlayCanvas.cacheDisplay(in: overlayCanvas.bounds, to: rep)
+                                if let data = rep.representation(using: .png, properties: [:]) {
+                                    let path = (directory as NSString).appendingPathComponent("region-overlay.png")
+                                    try? data.write(to: URL(fileURLWithPath: path))
+                                    print("snapshot: \(path)")
+                                }
+                            }
+                            overlayWindow.orderOut(nil)
+                            window.orderOut(nil)
+                            completion()
+                        }
+                    }
                 }
             }
         }

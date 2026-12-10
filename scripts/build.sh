@@ -11,7 +11,7 @@ BUNDLE="$ROOT/dist/$APP_NAME.app"
 TMP="$ROOT/.tmp"
 CACHE="$TMP/modcache"
 SOURCES="$ROOT/Sources/SelectTranslate"
-VERSION="${VERSION:-1.1}"
+VERSION="${VERSION:-1.2}"
 TARGET_ARCH="${TARGET_ARCH:-arm64}"
 
 mkdir -p "$TMP" "$CACHE"
@@ -66,8 +66,25 @@ printf 'APPL????' > "$BUNDLE/Contents/PkgInfo"
 
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$BUNDLE/Contents/Info.plist" >/dev/null 2>&1 || true
 
-echo "==> 签名（ad-hoc）"
-codesign --force --sign - --identifier "$BUNDLE_ID" --timestamp=none "$BUNDLE" 2>&1 | sed 's/^/    /'
+# 本地稳定签名身份：用自签名证书签名后，App 的「指定要求」由证书决定，
+# 重建不会改变身份，系统授权（辅助功能/屏幕录制）不会因为更新而失效。
+SIGNING_KEYCHAIN="${SIGNING_KEYCHAIN:-$ROOT/.signing/signing.keychain-db}"
+SIGNING_KEY_PASS="${SIGNING_KEY_PASS:-selecttranslate-local}"
+SIGNING_CERT_NAME="${SIGNING_CERT_NAME:-SelectTranslate Local Signing}"
+SIGNING_HASH=""
+if [[ -f "$SIGNING_KEYCHAIN" ]]; then
+    security unlock-keychain -p "$SIGNING_KEY_PASS" "$SIGNING_KEYCHAIN" >/dev/null 2>&1 || true
+    SIGNING_HASH="$(security find-certificate -c "$SIGNING_CERT_NAME" -p "$SIGNING_KEYCHAIN" 2>/dev/null         | openssl x509 -noout -fingerprint -sha1 2>/dev/null | cut -d= -f2 | tr -d ':')"
+fi
+
+if [[ -n "$SIGNING_HASH" ]]; then
+    echo "==> 签名（本地自签名证书，更新后无需重新授权）"
+    codesign --force --sign "$SIGNING_HASH" --keychain "$SIGNING_KEYCHAIN" \
+        --identifier "$BUNDLE_ID" --timestamp=none "$BUNDLE" 2>&1 | sed 's/^/    /'
+else
+    echo "==> 签名（ad-hoc；每次重建都会让系统授权失效，建议先运行 scripts/setup-signing.sh）"
+    codesign --force --sign - --identifier "$BUNDLE_ID" --timestamp=none "$BUNDLE" 2>&1 | sed 's/^/    /'
+fi
 
 echo "==> 完成：$BUNDLE"
 codesign -dv "$BUNDLE" 2>&1 | sed 's/^/    /' || true

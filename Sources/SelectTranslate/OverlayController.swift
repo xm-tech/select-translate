@@ -273,6 +273,63 @@ final class OverlayController {
         startTranslation(for: selection)
     }
 
+    // MARK: - 截图翻译
+
+    /// 截图翻译：识别图片里的文字再翻译，结果卡片锚定在框选区域下方。
+    func translateScreenshot(image: CGImage, rect: CGRect) {
+        guard !translating else { return }
+        translating = true
+        let id = UUID()
+        translationID = id
+
+        // 用一条「虚拟选区」复用现有的定位逻辑（卡片显示在框选区域下方）
+        let anchor = SelectionInfo(text: "",
+                                   rect: rect,
+                                   pid: 0,
+                                   appName: "截图",
+                                   bundleID: nil,
+                                   usedClipboard: false)
+        activeSelection = anchor
+        lastSelection = nil
+        hideButton(remember: false)
+
+        resultCard.configureScreenshotLoading(appName: "截图")
+        positionResultPanel()
+        resultPanel.orderFrontRegardless()
+        Log.info("screenshot translate start rect=\(Int(rect.minX)),\(Int(rect.minY)) \(Int(rect.width))×\(Int(rect.height))")
+
+        let preferred = Settings.provider
+        let requested = Settings.direction == .auto ? nil : Settings.direction
+        translateTask = Task { [weak self] in
+            do {
+                let text = try await Task.detached(priority: .userInitiated) {
+                    try TextRecognizer.recognize(image)
+                }.value
+                let result = try await Translator.shared.translate(text,
+                                                                   preferred: preferred,
+                                                                   direction: requested ?? .auto)
+                DispatchQueue.main.async {
+                    guard let self, self.translationID == id else { return }
+                    self.translating = false
+                    self.resultCard.configureScreenshotSuccess(result: result,
+                                                               appName: "截图",
+                                                               sourceText: text)
+                    self.positionResultPanel()
+                    Log.info("screenshot translate shown provider=\(result.provider) chars=\(result.translated.count) source=\(text.count)")
+                }
+            } catch {
+                let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                DispatchQueue.main.async {
+                    guard let self, self.translationID == id else { return }
+                    self.translating = false
+                    self.resultCard.configureFailure(message: message, appName: "截图")
+                    self.positionResultPanel()
+                    Log.info("screenshot translate error=\(message)")
+                }
+            }
+        }
+    }
+
     // MARK: - 翻译 & 结果卡片
 
     private func startTranslation(for selection: SelectionInfo) {

@@ -13,6 +13,38 @@ if arguments.contains("--selftest") {
     exit(0)
 }
 
+if arguments.contains("--request-ax") {
+    let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+    let trusted = AXIsProcessTrustedWithOptions(options)
+    print("ax trusted=\(trusted)")
+    exit(0)
+}
+
+if arguments.contains("--request-screen") {
+    let granted = ScreenRecordingPermission.request()
+    print("screen recording granted=\(granted) (需重启 App 生效)")
+    exit(0)
+}
+
+if arguments.contains("--permissions") {
+    SelfTest.runPermissionReport()
+    exit(0)
+}
+
+if let index = arguments.firstIndex(of: "--ocr"), index + 1 < arguments.count {
+    SelfTest.runOCRTest(path: arguments[index + 1])
+    exit(0)
+}
+
+if let index = arguments.firstIndex(of: "--capture"), index + 4 < arguments.count {
+    SelfTest.runCaptureTest(x: Double(arguments[index + 1]) ?? 0,
+                            y: Double(arguments[index + 2]) ?? 0,
+                            width: Double(arguments[index + 3]) ?? 0,
+                            height: Double(arguments[index + 4]) ?? 0,
+                            output: index + 5 < arguments.count ? arguments[index + 5] : "/tmp/capture.png")
+    exit(0)
+}
+
 if arguments.contains("--axtest") {
     SelfTest.runAccessibilityProbe()
     exit(0)

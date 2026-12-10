@@ -60,7 +60,9 @@ cd select-translate        # 仓库根目录
 2. 系统设置 → 隐私与安全性 → 辅助功能 → 勾选 **划词翻译**
 3. 回到 App，状态会变成「已授权 ✓」（菜单栏里也能看到）
 
-> 权限按「路径 + 签名」记录。用 `install.sh` 重新构建（ad-hoc 签名会变）后，系统可能要求重新勾选一次。
+> 权限按「签名身份」记录。本项目默认使用**本地自签名证书**签名（`scripts/setup-signing.sh` 生成，
+> 证书放在项目内 `.signing/`，不进登录钥匙串），签名身份在重建后保持不变，因此**更新后不需要重新授权**。
+> 如果没有跑过 `setup-signing.sh`，`build.sh` 会退化成 ad-hoc 签名，此时每次重建都会让授权失效。
 
 ### 划词不出按钮？（更新后最常见）
 
@@ -69,6 +71,9 @@ cd select-translate        # 仓库根目录
 现象：菜单栏图标在，但选中文字不弹「译」，日志 `~/Library/Logs/SelectTranslate.log` 里是 `launched trusted=false`。
 
 原因：ad-hoc 签名每次构建 cdhash 都会变，系统设置里那一行**看起来还是开启的，其实已经失效**——单纯关掉再打开开关也没用。
+
+彻底解决（推荐，一劳永逸）：运行一次 `./scripts/setup-signing.sh`，之后 `build.sh` 会用稳定的自签名身份签名，
+TCC 记录的「指定要求」是 `identifier "com.maxion.selecttranslate" and certificate root = H"…"`，重建也不会变。
 
 一条命令修好：
 
@@ -92,9 +97,29 @@ cd select-translate        # 仓库根目录
 | 4 | 卡片里可以 **复制** 译文、点 ✕ 关闭；点别处 / Esc 也会关闭 |
 | 5 | 翻译失败会显示原因和 **重试** 按钮 |
 
+### 截图翻译（图片里的文字）
+
+**快捷键 `⌃⌥⌘T`**（Control + Option + Command + T），或菜单栏 →「截图翻译…」：
+
+1. 屏幕变暗，鼠标变成十字 → 拖一个框，圈住图片/视频里的英文或中文
+2. 松手后自动做 **OCR + 翻译**，在框选区域下方弹出卡片
+3. 卡片里先灰字显示识别出的原文（方便核对 OCR 有没有识别错），再显示译文；同样支持复制 / ✕ 关闭 / 点别处关闭
+4. 按 `Esc` 取消框选
+
+  <img src="images/region-overlay.png" width="440" alt="框选浮层">
+  <img src="images/screenshot-card.png" width="440" alt="OCR + 翻译结果卡片">
+
+截图翻译需要额外的 **「屏幕录制」权限**（首次使用时 App 会引导）：
+
+> 系统设置 → 隐私与安全性 → 屏幕录制与系统录音 → 勾选「划词翻译」→ **重启 App**
+
+> macOS 27 上 Vision 的高精度 OCR 在部分机器会报 `CRImageReaderError`（系统级问题，和本 App 无关）。
+> 本 App 的处理是：先试高精度 → 失败重试一次 → 再降级到「放大 2–3 倍 + fast 模式」，保证能出结果。
+
 菜单栏图标（`character.bubble`）里的功能：
 
 - **翻译当前选中的内容**（读取选区后直接在浮窗里翻译，不用先点按钮）
+- **截图翻译…**（`⌃⌥⌘T`，框选图片上的文字 → OCR → 翻译）
 - **启用划词按钮**（开关）
 - **读不到文字时模拟 ⌘C**（剪贴板兜底开关）
 - **翻译方向**：自动检测（推荐）/ 英译中 / 中译英
@@ -138,7 +163,7 @@ make test       # 翻译链路自测 + 中英两套端到端用例
 
 | 命令 | 作用 |
 | --- | --- |
-| `make setup` | `install` + `regrant`，一条命令完成更新并恢复授权 |
+| `make setup` | `install` + `regrant`，一条命令完成更新（稳定签名下 regrant 通常无事可做） |
 | `make build` / `make install` | 只编译 / 编译并安装启动 |
 | `make regrant` | 重新授予辅助功能权限（重签名后必跑） |
 | `make run` / `make stop` / `make logs` | 启动 / 退出 / 看日志 |
