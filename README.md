@@ -60,8 +60,9 @@ cd select-translate        # 仓库根目录
 2. 系统设置 → 隐私与安全性 → 辅助功能 → 勾选 **划词翻译**
 3. 回到 App，状态会变成「已授权 ✓」（菜单栏里也能看到）
 
-> 权限按「签名身份」记录。本项目默认使用**本地自签名证书**签名（`scripts/setup-signing.sh` 生成，
-> 证书放在项目内 `.signing/`，不进登录钥匙串），签名身份在重建后保持不变，因此**更新后不需要重新授权**。
+> 权限按「签名身份」记录。本项目默认使用**本地自签名证书**签名（`scripts/setup-signing.sh` 生成），
+> 证书与私钥放在**仓库之外**（`~/Library/Application Support/SelectTranslate/signing/`），
+> keychain 密码随机生成后存入登录钥匙串；签名身份在重建后保持不变，因此**更新后不需要重新授权**。
 > 如果没有跑过 `setup-signing.sh`，`build.sh` 会退化成 ad-hoc 签名，此时每次重建都会让授权失效。
 
 ### 划词不出按钮？（更新后最常见）

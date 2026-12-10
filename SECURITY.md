@@ -9,6 +9,13 @@
 - 或者私信维护者；请不要在公开 issue 里贴可直接利用的细节
 - 我们会在 72 小时内确认收到，并同步修复计划
 
+## 签名身份与密钥
+
+- 代码签名证书与私钥**不在仓库里**：默认位于 `~/Library/Application Support/SelectTranslate/signing/`（目录 0700，文件 0600）。
+- 该独立 keychain 的密码由 `scripts/setup-signing.sh` 随机生成，保存在登录钥匙串（service `com.maxion.selecttranslate.signing`），脚本与仓库里都没有明文密码。
+- 因此：拿到代码仓库 ≠ 拿到签名私钥；只有能读取你主目录、且能解锁登录钥匙串的人才可能冒充签名身份。
+- 旧版本的签名私钥曾位于项目内 `.signing/`（密码是脚本里的固定值），`setup-signing.sh` 会自动迁移到新位置并改用随机密码，证书不变、系统授权不失效。
+
 ## 钥匙串与授权框
 
 - API Key 保存在登录钥匙串的 `com.maxion.selecttranslate.llm.v2` 条目里，只在本机、解锁后可用。
