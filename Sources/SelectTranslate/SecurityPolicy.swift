@@ -1,0 +1,52 @@
+import CoreGraphics
+import Foundation
+
+/// 安全相关的硬性上限与判定集中放这里，方便 `--security-selftest` 直接覆盖。
+enum SecurityPolicy {
+    /// 单个翻译请求最多接受多少字节的响应体（防止超大响应打爆内存）。
+    static let maxResponseBytes = 2 * 1024 * 1024
+
+    /// 一次翻译最多切成多少块，避免超长文本把第三方服务打成刷屏/被风控。
+    static let maxChunks = 20
+
+    /// OCR 结果最多保留多少字符。
+    static let maxOCRCharacters = 5_000
+
+    /// 交给 Vision 之前，图片像素总数不得超过这个值（超出先等比缩小）。
+    static let maxImagePixels = 12_000_000
+
+    /// 剪贴板兜底时最多暂存多少字节；超过就只拷贝、不还原，避免大剪贴板撑爆内存。
+    static let maxPasteboardBytes = 4 * 1024 * 1024
+
+    /// 截图 / 框选区域的最大边长（point）。
+    static let maxCaptureSide: CGFloat = 8_192
+
+    /// 只允许 https 且带 host 的地址。
+    static func isHTTPS(_ url: URL?) -> Bool {
+        guard let url, let scheme = url.scheme?.lowercased() else { return false }
+        return scheme == "https" && !(url.host?.isEmpty ?? true)
+    }
+
+    static func clamp(_ text: String, to limit: Int) -> String {
+        guard limit > 0, text.count > limit else { return text }
+        return String(text.prefix(limit))
+    }
+
+    /// 响应体是否像网页（代理劫持 / 登录页），而不是我们期望的 JSON。
+    static func looksLikeHTML(_ data: Data) -> Bool {
+        guard let head = String(data: data.prefix(512), encoding: .utf8) else { return false }
+        let trimmed = head.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return trimmed.hasPrefix("<!doctype html") || trimmed.hasPrefix("<html")
+    }
+
+    /// 把超出上限的框选矩形等比缩到上限内（以左上角为锚点）。
+    static func clampedCaptureRect(_ rect: CGRect) -> CGRect {
+        var r = rect.integral
+        let longest = max(r.width, r.height)
+        guard longest > maxCaptureSide else { return r }
+        let scale = maxCaptureSide / longest
+        r.size = CGSize(width: (r.width * scale).rounded(.down),
+                        height: (r.height * scale).rounded(.down))
+        return r
+    }
+}

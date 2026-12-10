@@ -11,7 +11,7 @@ BUNDLE="$ROOT/dist/$APP_NAME.app"
 TMP="$ROOT/.tmp"
 CACHE="$TMP/modcache"
 SOURCES="$ROOT/Sources/SelectTranslate"
-VERSION="${VERSION:-1.2}"
+VERSION="${VERSION:-1.3}"
 TARGET_ARCH="${TARGET_ARCH:-arm64}"
 
 mkdir -p "$TMP" "$CACHE"
@@ -77,14 +77,31 @@ if [[ -f "$SIGNING_KEYCHAIN" ]]; then
     SIGNING_HASH="$(security find-certificate -c "$SIGNING_CERT_NAME" -p "$SIGNING_KEYCHAIN" 2>/dev/null         | openssl x509 -noout -fingerprint -sha1 2>/dev/null | cut -d= -f2 | tr -d ':')"
 fi
 
+# 把预期证书根写进 Info.plist，App 启动时据此做签名自检（防替换）。
 if [[ -n "$SIGNING_HASH" ]]; then
-    echo "==> 签名（本地自签名证书，更新后无需重新授权）"
+    PLIST="$BUNDLE/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c "Delete :STExpectedCertRoot" "$PLIST" >/dev/null 2>&1 || true
+    /usr/libexec/PlistBuddy -c "Add :STExpectedCertRoot string $SIGNING_HASH" "$PLIST" >/dev/null 2>&1 || true
+fi
+
+# hardened runtime：禁 DYLD 注入等常见手法；排障时可 HARDENED_RUNTIME=0 关闭。
+RUNTIME_FLAG="--options runtime"
+if [[ "${HARDENED_RUNTIME:-1}" == "0" ]]; then
+    RUNTIME_FLAG=""
+    echo "==> 注意：HARDENED_RUNTIME=0，本次未启用加固运行时"
+fi
+
+if [[ -n "$SIGNING_HASH" ]]; then
+    echo "==> 签名（本地自签名证书 + hardened runtime，更新后无需重新授权）"
     codesign --force --sign "$SIGNING_HASH" --keychain "$SIGNING_KEYCHAIN" \
-        --identifier "$BUNDLE_ID" --timestamp=none "$BUNDLE" 2>&1 | sed 's/^/    /'
+        $RUNTIME_FLAG --identifier "$BUNDLE_ID" --timestamp=none "$BUNDLE" 2>&1 | sed 's/^/    /'
 else
     echo "==> 签名（ad-hoc；每次重建都会让系统授权失效，建议先运行 scripts/setup-signing.sh）"
-    codesign --force --sign - --identifier "$BUNDLE_ID" --timestamp=none "$BUNDLE" 2>&1 | sed 's/^/    /'
+    codesign --force --sign - $RUNTIME_FLAG --identifier "$BUNDLE_ID" --timestamp=none "$BUNDLE" 2>&1 | sed 's/^/    /'
 fi
 
 echo "==> 完成：$BUNDLE"
-codesign -dv "$BUNDLE" 2>&1 | sed 's/^/    /' || true
+codesign -dv --verbose=2 "$BUNDLE" 2>&1 | grep -E "Identifier|Authority|TeamIdentifier|flags=|Signature" | sed 's/^/    /' || true
+if [[ -n "$SIGNING_HASH" ]]; then
+    echo "    证书根（供自检核对）：$SIGNING_HASH"
+fi

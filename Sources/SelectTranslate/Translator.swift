@@ -5,6 +5,8 @@ struct TranslationResult {
     let provider: String
     /// 实际使用的方向（`.auto` 会在翻译前解析成具体方向）。
     let direction: TranslationDirection
+    /// true = 文本没有离开本机（Apple 本地翻译）。
+    let isLocal: Bool
 }
 
 enum TranslationError: LocalizedError {
@@ -39,6 +41,11 @@ final class Translator {
         config.timeoutIntervalForRequest = 12
         config.timeoutIntervalForResource = 30
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        // 不落盘、不带身份：翻译请求不共享 cookie/缓存/凭据。
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
         config.httpAdditionalHeaders = ["Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"]
         session = URLSession(configuration: config)
     }
@@ -46,34 +53,24 @@ final class Translator {
     func translate(_ raw: String,
                    preferred: ProviderChoice,
                    direction requested: TranslationDirection = .auto) async throws -> TranslationResult {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { throw TranslationError.emptyInput }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw TranslationError.emptyInput }
+        // 上限：误选整篇文档时也只翻译前 5000 字。
+        let text = SecurityPolicy.clamp(trimmed, to: Settings.maxCharacters)
         let direction: TranslationDirection = requested == .auto ? TranslationDirection.detect(text) : requested
         let cacheKey = "\(preferred.rawValue)|\(direction.rawValue)|\(text)"
         if let hit = cached(for: cacheKey) { return hit }
 
-        let order: [ProviderKind]
-        switch preferred {
-        case .auto:
-            var chain: [ProviderKind] = []
-#if !NO_APPLE_TRANSLATION
-            if #available(macOS 26.0, *), await AppleTranslator.isInstalled(for: direction) {
-                chain.append(.apple)
-            }
-#endif
-            chain.append(contentsOf: [.tencent, .mymemory, .google])
-            order = chain
-        case .apple: order = [.apple]
-        case .tencent: order = [.tencent]
-        case .mymemory: order = [.mymemory]
-        case .google: order = [.google]
-        }
+        let order = try await providerOrder(preferred: preferred, direction: direction)
 
         var failures: [String] = []
         for kind in order {
             do {
                 let output = try await kind.translate(text, session: session, direction: direction)
-                let result = TranslationResult(translated: output, provider: kind.displayName, direction: direction)
+                let result = TranslationResult(translated: output,
+                                               provider: kind.displayName,
+                                               direction: direction,
+                                               isLocal: kind.isLocal)
                 store(result, for: cacheKey)
                 Log.info("translate ok provider=\(kind.displayName) direction=\(direction.rawValue) chars=\(text.count)")
                 return result
@@ -84,6 +81,32 @@ final class Translator {
             }
         }
         throw TranslationError.allProvidersFailed(failures.joined(separator: "；"))
+    }
+
+
+    /// 决定这一次翻译允许走哪些服务商。
+    /// - 「仅本地翻译」开启时，网络服务商一律不参与；
+    /// - 显式选了网络服务商但处于仅本地模式时，能降级到 Apple 就降级，否则明确报错。
+    private func providerOrder(preferred: ProviderChoice,
+                               direction: TranslationDirection) async throws -> [ProviderKind] {
+        var appleAvailable = false
+#if !NO_APPLE_TRANSLATION
+        if #available(macOS 26.0, *) {
+            appleAvailable = await AppleTranslator.isInstalled(for: direction)
+        }
+#endif
+
+        switch ProviderPlan.plan(preferred: preferred,
+                                 appleAvailable: appleAvailable,
+                                 networkAllowed: Settings.networkTranslation) {
+        case .success(let kinds):
+            if !Settings.networkTranslation, preferred != .auto, preferred != .apple {
+                Log.info("network disabled, fallback to apple for provider=\(preferred.rawValue)")
+            }
+            return kinds
+        case .failure(let error):
+            throw ProviderError(message: error.message)
+        }
     }
 
     private func cached(for text: String) -> TranslationResult? {
@@ -98,9 +121,49 @@ final class Translator {
     }
 }
 
+// MARK: - 链路决策（纯函数，可自测）
+
+struct ProviderPlanError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+enum ProviderPlan {
+    /// 根据「是否允许联网 / Apple 是否可用 / 用户选择」决定候选服务商。
+    /// 仅本地模式下绝不返回任何网络服务商。
+    static func plan(preferred: ProviderChoice,
+                     appleAvailable: Bool,
+                     networkAllowed: Bool) -> Result<[ProviderKind], ProviderPlanError> {
+        if !networkAllowed {
+            if preferred == .auto || preferred == .apple {
+                guard appleAvailable else {
+                    return .failure(ProviderPlanError(message: "已开启「仅本地翻译」，但 Apple 中文语言包还没装好"))
+                }
+                return .success([.apple])
+            }
+            guard appleAvailable else {
+                return .failure(ProviderPlanError(message: "已开启「仅本地翻译」，不会把文本发送到网络；请先安装 Apple 语言包或关闭该开关"))
+            }
+            return .success([.apple])
+        }
+
+        switch preferred {
+        case .auto:
+            var chain: [ProviderKind] = []
+            if appleAvailable { chain.append(.apple) }
+            chain.append(contentsOf: [.tencent, .mymemory, .google])
+            return .success(chain)
+        case .apple: return .success([.apple])
+        case .tencent: return .success([.tencent])
+        case .mymemory: return .success([.mymemory])
+        case .google: return .success([.google])
+        }
+    }
+}
+
 // MARK: - Providers
 
-enum ProviderKind {
+enum ProviderKind: Equatable {
     case apple
     case tencent
     case mymemory
@@ -114,6 +177,9 @@ enum ProviderKind {
         case .google: return "Google"
         }
     }
+
+    /// 本地翻译不会把文字发到网络；网络服务商会在卡片上明确标注。
+    var isLocal: Bool { self == .apple }
 
     func translate(_ text: String, session: URLSession, direction: TranslationDirection) async throws -> String {
         switch self {
@@ -145,6 +211,9 @@ enum ProviderKind {
                                    limit: Int,
                                    _ work: (String) async throws -> String) async throws -> String {
         let chunks = TextChunker.chunks(text, limit: limit)
+        guard chunks.count <= SecurityPolicy.maxChunks else {
+            throw ProviderError(message: "文本过长（\(text.count) 字），请分批翻译")
+        }
         guard chunks.count > 1 else { return try await work(text) }
         var parts: [String] = []
         parts.reserveCapacity(chunks.count)
@@ -180,8 +249,7 @@ enum ProviderKind {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await session.data(for: request)
-        try validate(response)
+        let data = try await send(request, session: session)
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw ProviderError(message: "返回内容无法解析")
         }
@@ -198,19 +266,46 @@ enum ProviderKind {
         return first
     }
 
-    // MyMemory 免费接口，作为备用。
+    // MyMemory 免费接口，作为备用。优先 POST（文本不进 URL / 代理日志），失败再回退 GET。
     private static func myMemory(_ text: String, session: URLSession, direction: TranslationDirection) async throws -> String {
-        var components = URLComponents(string: "https://api.mymemory.translated.net/get")!
-        components.queryItems = [
-            URLQueryItem(name: "q", value: text),
-            URLQueryItem(name: "langpair", value: direction.myMemoryPair)
-        ]
-        guard let url = components.url else { throw ProviderError(message: "无效地址") }
-        var request = URLRequest(url: url)
+        do {
+            return try await myMemoryRequest(text, session: session, direction: direction, usePOST: true)
+        } catch {
+            Log.info("mymemory post failed, fallback to get")
+            return try await myMemoryRequest(text, session: session, direction: direction, usePOST: false)
+        }
+    }
+
+    private static func myMemoryRequest(_ text: String,
+                                        session: URLSession,
+                                        direction: TranslationDirection,
+                                        usePOST: Bool) async throws -> String {
+        var request: URLRequest
+        if usePOST {
+            guard let url = URL(string: "https://api.mymemory.translated.net/get") else {
+                throw ProviderError(message: "无效地址")
+            }
+            request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            request.httpBody = formBody([
+                "q": text,
+                "langpair": direction.myMemoryPair
+            ])
+        } else {
+            guard var components = URLComponents(string: "https://api.mymemory.translated.net/get") else {
+                throw ProviderError(message: "无效地址")
+            }
+            components.queryItems = [
+                URLQueryItem(name: "q", value: text),
+                URLQueryItem(name: "langpair", value: direction.myMemoryPair)
+            ]
+            guard let url = components.url else { throw ProviderError(message: "无效地址") }
+            request = URLRequest(url: url)
+        }
         request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", forHTTPHeaderField: "User-Agent")
 
-        let (data, response) = try await session.data(for: request)
-        try validate(response)
+        let data = try await send(request, session: session)
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw ProviderError(message: "返回内容无法解析")
         }
@@ -227,19 +322,46 @@ enum ProviderKind {
         return trimmed.decodingHTMLEntities
     }
 
-    // Google 免费接口（国内通常不可达，留作可选项）。
+    // Google 免费接口（国内通常不可达，留作可选项）。同样优先 POST，文本不进 URL。
     private static func google(_ text: String, session: URLSession, direction: TranslationDirection) async throws -> String {
-        var components = URLComponents(string: "https://translate.googleapis.com/translate_a/single")!
-        components.queryItems = [
-            URLQueryItem(name: "client", value: "gtx"),
-            URLQueryItem(name: "sl", value: direction.sourceLanguageCode),
-            URLQueryItem(name: "tl", value: direction.targetLanguageCode),
-            URLQueryItem(name: "dt", value: "t"),
-            URLQueryItem(name: "q", value: text)
+        do {
+            return try await googleRequest(text, session: session, direction: direction, usePOST: true)
+        } catch {
+            Log.info("google post failed, fallback to get")
+            return try await googleRequest(text, session: session, direction: direction, usePOST: false)
+        }
+    }
+
+    private static func googleRequest(_ text: String,
+                                      session: URLSession,
+                                      direction: TranslationDirection,
+                                      usePOST: Bool) async throws -> String {
+        let pairs: [(String, String)] = [
+            ("client", "gtx"),
+            ("sl", direction.sourceLanguageCode),
+            ("tl", direction.targetLanguageCode),
+            ("dt", "t"),
+            ("q", text)
         ]
-        guard let url = components.url else { throw ProviderError(message: "无效地址") }
-        let (data, response) = try await session.data(from: url)
-        try validate(response)
+        var request: URLRequest
+        if usePOST {
+            guard let url = URL(string: "https://translate.googleapis.com/translate_a/single") else {
+                throw ProviderError(message: "无效地址")
+            }
+            request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            request.httpBody = formBody(Dictionary(uniqueKeysWithValues: pairs))
+        } else {
+            guard var components = URLComponents(string: "https://translate.googleapis.com/translate_a/single") else {
+                throw ProviderError(message: "无效地址")
+            }
+            components.queryItems = pairs.map { URLQueryItem(name: $0.0, value: $0.1) }
+            guard let url = components.url else { throw ProviderError(message: "无效地址") }
+            request = URLRequest(url: url)
+        }
+
+        let data = try await send(request, session: session)
         guard let array = try? JSONSerialization.jsonObject(with: data) as? [Any],
               let segments = array.first as? [Any] else {
             throw ProviderError(message: "返回内容无法解析")
@@ -252,6 +374,32 @@ enum ProviderKind {
         }
         guard !output.isEmpty else { throw ProviderError(message: "返回为空") }
         return output
+    }
+
+    /// 统一的请求出口：HTTPS 断言、状态码、响应大小上限、HTML 劫持页检测。
+    private static func send(_ request: URLRequest, session: URLSession) async throws -> Data {
+        guard SecurityPolicy.isHTTPS(request.url) else {
+            throw ProviderError(message: "拒绝非 HTTPS 请求")
+        }
+        let (data, response) = try await session.data(for: request)
+        try validate(response)
+        guard data.count <= SecurityPolicy.maxResponseBytes else {
+            throw ProviderError(message: "响应过大，已中止")
+        }
+        guard !SecurityPolicy.looksLikeHTML(data) else {
+            throw ProviderError(message: "响应不是预期格式（可能被网络劫持）")
+        }
+        return data
+    }
+
+    private static func formBody(_ fields: [String: String]) -> Data {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&=+")
+        let encoded = fields
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")" }
+            .joined(separator: "&")
+        return Data(encoded.utf8)
     }
 
     private static func validate(_ response: URLResponse) throws {

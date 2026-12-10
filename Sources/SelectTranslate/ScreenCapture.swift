@@ -36,7 +36,7 @@ enum ScreenCapture {
     /// 抓取一块屏幕区域。`rect` 用 CG 全局坐标（左上角原点、单位 point）。
     static func capture(_ rect: CGRect) throws -> CGImage {
         guard ScreenRecordingPermission.isGranted else { throw ScreenCaptureError.permissionDenied }
-        let clamped = rect.integral
+        let clamped = SecurityPolicy.clampedCaptureRect(rect)
         guard clamped.width >= 2, clamped.height >= 2 else { throw ScreenCaptureError.emptySelection }
         guard let image = CGWindowListCreateImage(clamped,
                                                   .optionOnScreenOnly,

@@ -8,6 +8,11 @@ if let index = arguments.firstIndex(of: "--log"), index + 1 < arguments.count {
 }
 Log.info("launch args=\(arguments.dropFirst().joined(separator: " "))")
 
+if arguments.contains("--security-selftest") {
+    SelfTest.runSecuritySelftest()
+    exit(0)
+}
+
 if arguments.contains("--selftest") {
     SelfTest.runTranslationCLI()
     exit(0)

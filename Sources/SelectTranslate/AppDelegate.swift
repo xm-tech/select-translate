@@ -25,9 +25,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
+        // 只允许一个实例：两个实例会同时监听选区、互相抢按钮点击。
+        if let other = NSRunningApplication
+            .runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "com.maxion.selecttranslate")
+            .first(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }) {
+            other.activate(options: [.activateAllWindows])
+            NSApp.terminate(nil)
+            return
+        }
+
         NSApp.setActivationPolicy(.accessory)
         setupStatusItem()
-        OverlayController.shared.start()
+
+        // 签名自检：bundle 被替换/重签就进入受限模式，不读选区、不读屏幕。
+        let allowUnsigned = CommandLine.arguments.contains("--allow-unsigned")
+        let integrity = SecurityCheck.integrity()
+        if SecurityCheck.isBundled, integrity != .signedByExpectedCert, !allowUnsigned {
+            OverlayController.shared.blockForIntegrity(reason: integrity.rawValue)
+            presentSimpleAlert(
+                title: "已进入受限模式",
+                message: "这个 App 的签名与预期不一致（\(SecurityCheck.signingSummary())），为防止它被替换后借用辅助功能权限，已停止读取选区和截图。\n\n请从项目重新构建安装：make setup。"
+            )
+        } else {
+            OverlayController.shared.start()
+        }
         registerScreenshotHotKey()
 
         if !selectionService.isTrusted {
@@ -120,6 +141,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let providerRoot = NSMenuItem(title: "翻译服务", action: nil, keyEquivalent: "")
         let providerMenu = NSMenu()
+        let offlineItem = NSMenuItem(title: "仅本地翻译（禁止联网）",
+                                     action: #selector(toggleNetworkTranslation),
+                                     keyEquivalent: "")
+        offlineItem.target = self
+        offlineItem.state = Settings.networkTranslation ? .off : .on
+        providerMenu.addItem(offlineItem)
+        providerMenu.addItem(.separator())
         for choice in ProviderChoice.allCases where choice.isSupportedInThisBuild {
             let item = NSMenuItem(title: choice.displayName,
                                   action: #selector(selectProvider(_:)),
@@ -161,6 +189,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         logItem.target = self
         menu.addItem(logItem)
 
+        let clearLogItem = NSMenuItem(title: "清除日志", action: #selector(clearLog), keyEquivalent: "")
+        clearLogItem.target = self
+        menu.addItem(clearLogItem)
+
         menu.addItem(.separator())
 
         let aboutItem = NSMenuItem(title: "关于划词翻译", action: #selector(showAbout), keyEquivalent: "")
@@ -183,6 +215,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Settings.enabled.toggle()
         if !Settings.enabled { OverlayController.shared.dismissAll(remember: false) }
         Log.info("enabled=\(Settings.enabled)")
+    }
+
+    @objc private func toggleNetworkTranslation() {
+        Settings.networkTranslation.toggle()
+        Log.info("networkTranslation=\(Settings.networkTranslation)")
+    }
+
+    @objc private func clearLog() {
+        Log.clear()
+        presentSimpleAlert(title: "日志已清除", message: "诊断日志已清空。")
     }
 
     @objc private func toggleClipboardFallback() {
@@ -295,7 +337,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let trusted = AXIsProcessTrusted()
             lines.append("辅助功能权限：\(trusted ? "已授权" : "未授权（读不到选区）")")
             lines.append("屏幕录制权限：\(ScreenRecordingPermission.isGranted ? "已授权" : "未授权（截图翻译不可用）")")
-            lines.append("日志文件：\(Log.path ?? "unknown")")
+            lines.append("日志文件：\(Log.path ?? "unknown")（\(Log.sizeBytes) 字节，权限 0600）")
+            lines.append("联网翻译：\(Settings.networkTranslation ? "允许（仅本地开关未开启）" : "已禁止（仅本地）")")
+            lines.append("签名状态：\(SecurityCheck.signingSummary())")
+            lines.append("运行模式：\(OverlayController.shared.isBlockedForIntegrity ? "受限（签名不符）" : "正常")")
 
             if let app = NSWorkspace.shared.frontmostApplication {
                 lines.append("前台 App：\(app.localizedName ?? "?") (\(app.bundleIdentifier ?? "?"))")
@@ -380,6 +425,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func startScreenshotTranslation() {
         guard !RegionCaptureController.shared.isActive else { return }
+        guard !OverlayController.shared.isBlockedForIntegrity else {
+            presentSimpleAlert(title: "受限模式",
+                               message: "签名校验未通过，截图翻译已停用。请重新构建安装后再试。")
+            return
+        }
         guard ScreenRecordingPermission.isGranted else {
             _ = ScreenRecordingPermission.request()
             presentScreenRecordingGuide()

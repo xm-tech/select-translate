@@ -178,7 +178,7 @@ final class ResultCardView: NSView {
         appNameLabel.stringValue = appName
         updateDirection(result.direction)
         plainText = result.translated
-        providerLabel.stringValue = result.provider
+        providerLabel.stringValue = result.isLocal ? "\(result.provider) · 本地" : "\(result.provider) · 联网"
         providerLabel.isHidden = false
         spinner.stopAnimation(nil)
         spinner.isHidden = true
@@ -220,7 +220,9 @@ final class ResultCardView: NSView {
         appNameLabel.stringValue = appName
         updateDirection(result.direction)
         plainText = result.translated
-        providerLabel.stringValue = "\(result.provider) · 截图 OCR"
+        providerLabel.stringValue = result.isLocal
+            ? "\(result.provider) · 截图 OCR · 本地"
+            : "\(result.provider) · 截图 OCR · 联网"
         providerLabel.isHidden = false
         spinner.stopAnimation(nil)
         spinner.isHidden = true

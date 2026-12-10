@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     # 账户里没有 arm64 的 macos-14/15 runner，这里用 x86_64 的 macos-15-intel 交叉编译 arm64。
@@ -15,6 +18,8 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: 环境信息
         run: |
@@ -22,17 +27,34 @@ jobs:
           xcrun --sdk macosx --show-sdk-version
           xcrun swiftc --version
 
+      - name: 源码静态检查
+        run: |
+          set -euo pipefail
+          echo "-- 不允许明文 HTTP 端点"
+          if grep -rnE '"http://' Sources/ | grep -v 'SelfTest.swift'; then echo "发现 http:// 端点"; exit 1; fi
+          echo "-- 不允许下载并执行远程代码（curl/wget/osascript/NSTask）"
+          if grep -rnE '\b(curl|wget|osascript|NSTask)\b' Sources/; then echo "发现可疑执行入口"; exit 1; fi
+          echo "-- 只允许通过 open 打开系统设置（唯一一次 Process()）"
+          count="$(grep -rn 'Process()' Sources/ | wc -l | tr -d ' ')"
+          if [ "$count" != "1" ]; then echo "Process() 出现 $count 次，预期 1 次"; exit 1; fi
+
       - name: 构建 App
         run: ./scripts/build.sh
 
       - name: 校验产物
         run: |
+          set -euo pipefail
           APP="dist/SelectTranslate.app"
           test -x "$APP/Contents/MacOS/SelectTranslate"
           /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist"
-          codesign --verify --verbose=2 "$APP"
+          /usr/libexec/PlistBuddy -c "Print :LSMultipleInstancesProhibited" "$APP/Contents/Info.plist"
+          codesign --verify --strict --verbose=2 "$APP"
           file "$APP/Contents/MacOS/SelectTranslate"
+
+      - name: 安全自检
+        run: |
+          ./dist/SelectTranslate.app/Contents/MacOS/SelectTranslate --security-selftest
 
       - name: 冒烟（翻译链路，需要网络）
         run: |

@@ -136,6 +136,18 @@ enum Settings {
         set { defaults.set(newValue.rawValue, forKey: "direction") }
     }
 
+    /// 只使用本机翻译（Apple 本地 / 离线），关闭后绝不把文字发到网络。
+    static var networkTranslation: Bool {
+        get { defaults.object(forKey: "networkTranslation") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "networkTranslation") }
+    }
+
+    /// 是否写诊断日志（只记长度、服务商等元数据，不记选中文本）。
+    static var diagnosticLogging: Bool {
+        get { defaults.object(forKey: "diagnosticLogging") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "diagnosticLogging") }
+    }
+
     /// 单次最多翻译多少字符，防止误选整篇文档。
     static let maxCharacters = 5000
 }

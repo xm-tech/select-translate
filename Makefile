@@ -11,14 +11,14 @@ APP_BIN := $(APP_DIR)/Contents/MacOS/$(APP_NAME)
 DIST_DIR := dist/$(APP_NAME).app
 DIST_BIN := $(DIST_DIR)/Contents/MacOS/$(APP_NAME)
 LOG := $(HOME)/Library/Logs/$(APP_NAME).log
-VERSION ?= 1.1
+VERSION ?= 1.3
 TARGET_ARCH ?= arm64
 SWIFT_FLAGS := -O -swift-version 5 -target $(TARGET_ARCH)-apple-macos13.0 -module-cache-path .tmp/modcache
 export VERSION TARGET_ARCH
 
 .DEFAULT_GOAL := help
 .PHONY: help build install regrant setup run stop logs doctor \
-        selftest appletest axtest snapshot icon tools e2e e2e-zh test clean release
+        selftest appletest axtest snapshot icon tools e2e e2e-zh security test clean release
 
 help: ## 显示可用命令
 	@echo ""
@@ -85,7 +85,10 @@ e2e-zh: build tools ## 中文划词端到端（中译英方向识别 + 复制英
 	rm -rf .tmp/e2e-zh-out
 	./.tmp/e2e-zh "$(DIST_BIN)"
 
-test: selftest e2e e2e-zh ## 全部自测：翻译链路 + 中英两套 E2E
+security: build ## 安全自检（HTTPS/上限/日志/仅本地/签名）
+	"$(DIST_BIN)" --security-selftest
+
+test: security selftest e2e e2e-zh ## 全部自测：安全 + 翻译链路 + 中英两套 E2E
 
 clean: ## 清理构建产物与临时文件
 	rm -rf .tmp dist .build

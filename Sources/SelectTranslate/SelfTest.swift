@@ -69,6 +69,89 @@ enum SelfTest {
         var value = "UNKNOWN"
     }
 
+    // MARK: - 安全自测（命令行）
+
+    static func runSecuritySelftest() {
+        print("== 划词翻译 · 安全自测 ==")
+        // 日志检查写到临时目录，避免 ~/Library/Logs 在沙箱/受限环境下不可写。
+        Log.configure(path: FileManager.default.temporaryDirectory
+            .appendingPathComponent("SelectTranslate-security.log").path)
+        var failures = 0
+        func check(_ name: String, _ condition: Bool, _ detail: String = "") {
+            if condition {
+                print("  PASS  \(name)")
+            } else {
+                failures += 1
+                print("  FAIL  \(name) \(detail)")
+            }
+        }
+
+        // 1. 只允许 HTTPS
+        let http = URL(string: "http://example.com/a")
+        let https = URL(string: "https://example.com/a")
+        check("拒绝 http://", !SecurityPolicy.isHTTPS(http))
+        check("允许 https://", SecurityPolicy.isHTTPS(https))
+        check("拒绝空地址", !SecurityPolicy.isHTTPS(nil))
+
+        // 2. 输入上限
+        let long = String(repeating: "a", count: 12_000)
+        check("输入截断到 5000", SecurityPolicy.clamp(long, to: Settings.maxCharacters).count == Settings.maxCharacters)
+
+        // 3. HTML 劫持页识别
+        check("识别 HTML 劫持页",
+              SecurityPolicy.looksLikeHTML(Data("<!DOCTYPE html><html>login</html>".utf8)))
+        check("正常 JSON 不误判",
+              !SecurityPolicy.looksLikeHTML(Data("{\"auto_translation\":[\"ok\"]}".utf8)))
+
+        // 4. 框选区域上限且保持比例
+        let clamped = SecurityPolicy.clampedCaptureRect(CGRect(x: 0, y: 0, width: 20_000, height: 1_000))
+        check("框选宽度 ≤ 8192", clamped.width <= SecurityPolicy.maxCaptureSide)
+        check("框选保持比例", abs(clamped.height - clamped.width / 20) < 2)
+
+        // 5. 分块上限：正常 5000 字不会超，超长文本会被拦截
+        let normalChunks = TextChunker.chunks(String(repeating: "word. ", count: 830), limit: 420).count
+        check("5000 字内的分块数 ≤ 20", normalChunks <= SecurityPolicy.maxChunks, "实际 \(normalChunks)")
+
+        // 6. 日志：0600、可清除、关闭诊断日志后不写 info
+        Log.clear()
+        Log.info("security-selftest-marker")
+        usleep(250_000)
+        let perms = (try? FileManager.default.attributesOfItem(atPath: Log.path ?? "")[.posixPermissions] as? NSNumber)?.intValue
+        check("日志权限 0600", perms == 0o600, "实际 \(perms.map { String($0, radix: 8) } ?? "无文件")")
+        let content = (try? String(contentsOfFile: Log.path ?? "", encoding: .utf8)) ?? ""
+        check("日志可写入", content.contains("security-selftest-marker"))
+        check("日志不含选中文本样例", !content.contains("Hello world, this is a test."))
+
+        Settings.diagnosticLogging = false
+        Log.info("should-not-be-written")
+        usleep(200_000)
+        let muted = (try? String(contentsOfFile: Log.path ?? "", encoding: .utf8)) ?? ""
+        check("关闭诊断日志后不写 info", !muted.contains("should-not-be-written"))
+        Settings.diagnosticLogging = true
+        Log.clear()
+
+        // 7. 仅本地模式：绝不落到网络服务商（纯函数，不依赖网络/主线程）
+        let offlineApple = ProviderPlan.plan(preferred: .tencent, appleAvailable: true, networkAllowed: false)
+        let offlineNoApple = ProviderPlan.plan(preferred: .google, appleAvailable: false, networkAllowed: false)
+        let offlineAuto = ProviderPlan.plan(preferred: .auto, appleAvailable: true, networkAllowed: false)
+        let appleOnly: [ProviderKind]? = try? offlineApple.get()
+        check("仅本地 + 已装语言包 → 只用 Apple", appleOnly == [ProviderKind.apple])
+        check("仅本地 + 未装语言包 → 拒绝联网",
+              (try? offlineNoApple.get()) == nil)
+        let autoOnly: [ProviderKind]? = try? offlineAuto.get()
+        check("仅本地 + 自动 → 只用 Apple", autoOnly == [ProviderKind.apple])
+
+        // 8. 签名自检
+        print("  签名：\(SecurityCheck.signingSummary())")
+        if SecurityCheck.isBundled {
+            check("bundle 签名符合预期", SecurityCheck.integrity() == .signedByExpectedCert)
+        } else {
+            print("  SKIP  非 .app 运行，跳过签名校验")
+        }
+
+        print(failures == 0 ? "== 全部通过 ==" : "== 有 \(failures) 项失败 ==")
+    }
+
     // MARK: - 辅助功能探针（命令行）
 
     // MARK: - 截图翻译 / OCR
@@ -248,7 +331,8 @@ enum SelfTest {
             result: TranslationResult(
                 translated: "速度快、安全，而且随取随用。无论你是在浏览器里选中一段英文，还是在聊天窗口、邮件或终端里选中文字，都可以一键查看中文释义。",
                 provider: "腾讯翻译",
-                direction: .enToZh
+                direction: .enToZh,
+                isLocal: false
             ),
             appName: "Safari"
         )
@@ -267,7 +351,8 @@ enum SelfTest {
                         result: TranslationResult(
                             translated: "在任何地方选择文本，都足以获得翻译。这句话故意写得长一些，方便拖拽框选。",
                             provider: "Apple 本地翻译",
-                            direction: .enToZh
+                            direction: .enToZh,
+                            isLocal: true
                         ),
                         appName: "截图",
                         sourceText: "Selecting text anywhere on a Mac should be enough to get a translation. This sentence is intentionally long so that dragging across it produces a comfortable selection target."

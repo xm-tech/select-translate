@@ -48,6 +48,8 @@ final class OverlayController {
     private var dismissedSignature: String?
     private var dismissedAt: Date?
     private var pollTimer: Timer?
+    /// 签名校验失败时的受限模式：没有读过选区、也不监听鼠标。
+    private(set) var isBlockedForIntegrity = false
     private var lastMouseDownPoint: CGPoint?
     private var lastMouseDownClickCount = 0
     private var selectionCheckWork: DispatchWorkItem?
@@ -85,6 +87,7 @@ final class OverlayController {
 
     func start() {
         guard !started else { return }
+        guard !isBlockedForIntegrity else { return }
         started = true
         installMonitors()
 
@@ -106,6 +109,17 @@ final class OverlayController {
         RunLoop.main.add(timer, forMode: .common)
         pollTimer = timer
         Log.info("overlay started")
+    }
+
+    /// 签名自检失败：停掉所有读选区/读屏幕的行为，只保留菜单。
+    func blockForIntegrity(reason: String) {
+        guard !isBlockedForIntegrity else { return }
+        isBlockedForIntegrity = true
+        pollTimer?.invalidate()
+        pollTimer = nil
+        hideButton(remember: false)
+        closeResult(remember: false)
+        Log.error("integrity check failed, interaction disabled: \(reason)")
     }
 
     func stop() {
@@ -197,6 +211,7 @@ final class OverlayController {
     }
 
     private func poll(allowClipboardFallback: Bool) {
+        guard !isBlockedForIntegrity else { return }
         guard Settings.enabled else {
             dismissAll(remember: false)
             return
@@ -277,6 +292,7 @@ final class OverlayController {
 
     /// 截图翻译：识别图片里的文字再翻译，结果卡片锚定在框选区域下方。
     func translateScreenshot(image: CGImage, rect: CGRect) {
+        guard !isBlockedForIntegrity else { return }
         guard !translating else { return }
         translating = true
         let id = UUID()
@@ -302,9 +318,10 @@ final class OverlayController {
         let requested = Settings.direction == .auto ? nil : Settings.direction
         translateTask = Task { [weak self] in
             do {
-                let text = try await Task.detached(priority: .userInitiated) {
+                let recognized = try await Task.detached(priority: .userInitiated) {
                     try TextRecognizer.recognize(image)
                 }.value
+                let text = SecurityPolicy.clamp(recognized, to: SecurityPolicy.maxOCRCharacters)
                 let result = try await Translator.shared.translate(text,
                                                                    preferred: preferred,
                                                                    direction: requested ?? .auto)
@@ -333,6 +350,7 @@ final class OverlayController {
     // MARK: - 翻译 & 结果卡片
 
     private func startTranslation(for selection: SelectionInfo) {
+        guard !isBlockedForIntegrity else { return }
         translating = true
         let id = UUID()
         translationID = id

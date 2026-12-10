@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 
 struct SelectionInfo {
     let text: String
@@ -240,16 +241,30 @@ final class SelectionService {
 
     /// 暂存剪贴板 → 模拟 ⌘C → 读取文字 → 还原剪贴板。
     private func copySelectionViaPasteboard() -> String? {
+        // 密码框等「安全输入」场景下不模拟 ⌘C、不碰剪贴板。
+        if IsSecureEventInputEnabled() {
+            Log.info("clipboard fallback skipped: secure input active")
+            return nil
+        }
+
         let pasteboard = NSPasteboard.general
         let changeCountBefore = pasteboard.changeCount
 
-        let saved: [[NSPasteboard.PasteboardType: Data]] = (pasteboard.pasteboardItems ?? []).map { item in
-            var data: [NSPasteboard.PasteboardType: Data] = [:]
+        // 只在预算内暂存，超大剪贴板（图片/PDF）只拷贝不还原，避免内存放大。
+        var savedBytes = 0
+        var saved: [[NSPasteboard.PasteboardType: Data]] = []
+        for item in pasteboard.pasteboardItems ?? [] {
+            var entry: [NSPasteboard.PasteboardType: Data] = [:]
             for type in item.types {
-                if let value = item.data(forType: type) { data[type] = value }
+                guard let value = item.data(forType: type) else { continue }
+                savedBytes += value.count
+                if savedBytes > SecurityPolicy.maxPasteboardBytes { break }
+                entry[type] = value
             }
-            return data
+            if savedBytes > SecurityPolicy.maxPasteboardBytes { break }
+            saved.append(entry)
         }
+        let canRestore = savedBytes <= SecurityPolicy.maxPasteboardBytes
 
         sendCopyKeystroke()
 
@@ -262,16 +277,23 @@ final class SelectionService {
             }
         }
 
-        if pasteboard.changeCount != changeCountBefore {
+        let afterCopy = pasteboard.changeCount
+        let stillOurs = copied != nil && pasteboard.string(forType: .string) == copied
+        if afterCopy != changeCountBefore, stillOurs {
+            // 只有剪贴板仍是我们刚写入的内容时才还原，避免覆盖别的 App 的新内容。
             pasteboard.clearContents()
-            if !saved.isEmpty {
+            if canRestore, !saved.isEmpty {
                 let items = saved.map { entry -> NSPasteboardItem in
                     let item = NSPasteboardItem()
                     for (type, data) in entry { item.setData(data, forType: type) }
                     return item
                 }
                 pasteboard.writeObjects(items)
+            } else if !canRestore {
+                Log.info("pasteboard too large to restore, dropped temporary copy")
             }
+        } else if afterCopy != changeCountBefore {
+            Log.info("pasteboard changed by another app, skip restore")
         }
 
         let result = copied?.trimmingCharacters(in: .whitespacesAndNewlines)

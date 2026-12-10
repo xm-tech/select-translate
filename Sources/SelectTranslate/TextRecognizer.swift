@@ -19,14 +19,15 @@ enum TextRecognizer {
     /// macOS 27 上 `.accurate` 会在部分机器上报 `CRImageReaderError`（Vision 引擎问题），
     /// 所以这里做「accurate 失败 → 重试一次 → 降级 fast」的三级兜底，保证截图翻译总能出结果。
     static func recognize(_ image: CGImage) throws -> String {
+        let input = downscaledIfNeeded(image) ?? image
         var lastError: Error?
         for (attempt, level) in [(1, VNRequestTextRecognitionLevel.accurate),
                                  (2, .accurate),
                                  (3, .fast)] {
             do {
                 // fast 模式对字号的容忍度差，先放大再识别，效果接近 accurate
-                let input = attempt == 3 ? (upscaled(image) ?? image) : image
-                let text = try recognize(input, level: level)
+                let ocrInput = attempt == 3 ? (upscaled(input) ?? input) : input
+                let text = try recognize(ocrInput, level: level)
                 if attempt > 1 {
                     Log.info("ocr fallback level=\(level == .fast ? "fast-upscaled" : "accurate") attempt=\(attempt)")
                 }
@@ -39,6 +40,30 @@ enum TextRecognizer {
             }
         }
         throw lastError ?? RecognizeError.noText
+    }
+
+    /// 超过像素上限（约 1200 万）的图片先等比缩小，防止超大框选把内存打满。
+    private static func downscaledIfNeeded(_ image: CGImage) -> CGImage? {
+        let pixels = image.width * image.height
+        guard pixels > SecurityPolicy.maxImagePixels else { return nil }
+        let scale = (Double(SecurityPolicy.maxImagePixels) / Double(pixels)).squareRoot()
+        let width = Int(Double(image.width) * scale)
+        let height = Int(Double(image.height) * scale)
+        guard width > 1, height > 1,
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil,
+                                      width: width,
+                                      height: height,
+                                      bitsPerComponent: 8,
+                                      bytesPerRow: 0,
+                                      space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            return nil
+        }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        Log.info("ocr downscaled from \(image.width)x\(image.height) to \(width)x\(height)")
+        return context.makeImage()
     }
 
     /// 按「短边至少 1800px、最多放大 4 倍」把图片放大，提升 fast 模式的识别率。
