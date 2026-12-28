@@ -11,7 +11,12 @@ import ApplicationServices
 //   6. 点别处 → 浮层关闭
 
 enum VSCodeE2E {
-    static let workdir = FileManager.default.currentDirectoryPath + "/.tmp/e2e-vscode-out"
+    // 工作目录：环境变量 E2E_WORKDIR > 第二个参数 > 当前目录下的 .tmp/e2e-vscode-out
+    static let workdir: String = {
+        if let override = ProcessInfo.processInfo.environment["E2E_WORKDIR"], !override.isEmpty { return override }
+        if CommandLine.arguments.count > 2, !CommandLine.arguments[2].isEmpty { return CommandLine.arguments[2] }
+        return FileManager.default.currentDirectoryPath + "/.tmp/e2e-vscode-out"
+    }()
     static var appKitHeight: CGFloat { NSScreen.screens.first?.frame.height ?? 0 }
     static var logPath: String { (workdir as NSString).appendingPathComponent("app.log") }
 

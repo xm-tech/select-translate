@@ -9,7 +9,12 @@ import ApplicationServices
 // 同时通过 AX 读取 App 自己的浮层窗口位置，做客观断言；每步截图。
 
 enum E2E {
-    static let workdir = FileManager.default.currentDirectoryPath + "/.tmp/e2e-zh-out"
+    // 工作目录：环境变量 E2E_WORKDIR > 第二个参数 > 当前目录下的 .tmp/e2e-zh-out
+    static let workdir: String = {
+        if let override = ProcessInfo.processInfo.environment["E2E_WORKDIR"], !override.isEmpty { return override }
+        if CommandLine.arguments.count > 2, !CommandLine.arguments[2].isEmpty { return CommandLine.arguments[2] }
+        return FileManager.default.currentDirectoryPath + "/.tmp/e2e-zh-out"
+    }()
     static var appKitHeight: CGFloat { NSScreen.screens.first?.frame.height ?? 0 }
     static var logPath: String { (workdir as NSString).appendingPathComponent("app.log") }
 
@@ -138,6 +143,11 @@ enum E2E {
         return nil
     }
 
+    static func translateShownCount() -> Int {
+        guard let content = try? String(contentsOfFile: logPath, encoding: .utf8) else { return 0 }
+        return content.split(separator: "\n").filter { $0.contains("translate shown") }.count
+    }
+
     // MARK: - 主流程
 
     static func run() -> Int32 {
@@ -163,12 +173,15 @@ enum E2E {
             return 1
         }
         // TextEdit 会恢复上次打开的窗口（带着旧选区），先全部关掉，避免旧选区干扰断言。
-        let closer = Process()
-        closer.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        closer.arguments = ["-e", "tell application \"TextEdit\" to close every document without saving"]
-        try? closer.run()
-        closer.waitUntilExit()
-        usleep(500_000)
+        // 传 --no-close-docs 可跳过（无 AppleEvents 自动化授权时用）。
+        if !CommandLine.arguments.contains("--no-close-docs") {
+            let closer = Process()
+            closer.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            closer.arguments = ["-e", "tell application \"TextEdit\" to close every document without saving"]
+            try? closer.run()
+            closer.waitUntilExit()
+            usleep(500_000)
+        }
 
         let opener = Process()
         opener.executableURL = URL(fileURLWithPath: "/usr/bin/open")
@@ -270,8 +283,9 @@ enum E2E {
             watcher.terminate()
             return 1
         }
+        let shownBefore = translateShownCount()
         click(appKit: CGPoint(x: button2.midX, y: button2.midY))
-        guard let card2 = waitForPanel(ofPID: pid, timeout: 12, matching: { $0.width > 300 }) else {
+        guard var card2 = waitForPanel(ofPID: pid, timeout: 12, matching: { $0.width > 300 }) else {
             for panel in panels(ofPID: pid) {
                 print("  面板=\(Int(panel.minX)),\(Int(panel.minY)) \(Int(panel.width))×\(Int(panel.height))")
             }
@@ -279,6 +293,14 @@ enum E2E {
             watcher.terminate()
             return 1
         }
+        // 加载中的卡片也是 420 宽：等第二次翻译真正完成（慢服务商如 LLM 需 1~2s），
+        // 否则会在「复制」按钮还没显示时点空。
+        let shownDeadline = Date().addingTimeInterval(15)
+        while Date() < shownDeadline, translateShownCount() <= shownBefore { usleep(200_000) }
+        usleep(300_000)
+        // 译文出来后卡片会变高、面板位置随之移动：必须重新读取面板 bounds，
+        // 否则「复制」按钮的坐标还是加载态下的旧值，会点空。
+        if let refreshed = waitForPanel(ofPID: pid, timeout: 5, matching: { $0.width > 300 }) { card2 = refreshed }
         // 预览一下第二次的卡片
         capture("4-result-2.png", appKitCenter: CGPoint(x: card2.midX, y: card2.midY))
 

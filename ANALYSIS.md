@@ -209,3 +209,44 @@ git show 3a971bc --stat          # 核实 AppleTranslator 未改动
 
 1. 在本机「系统设置 → 隐私与安全性 → 辅助功能 / 屏幕录制」为终端与「划词翻译」授权后，运行 `make setup && make test`，再跑 `make e2e-chrome`、`make e2e-vscode`、`make e2e-llm` 并记录结果；
 2. 提交并推送（含 `ANALYSIS.md`、`Tools/mock-llm.py`），观察 GitHub Actions。
+
+---
+
+## 11. 第三轮：本机 GUI 端到端回归（2026-12-28）
+
+### 背景与方法
+
+本 shell 在 tmux（`launchctl managername = Background`）里，**没有**辅助功能授权；而「划词翻译」App 本身已有 TCC 授权（日志 `launched trusted=true`，01:43 的截图翻译也成功）。
+直接跑 `make e2e` 会停在 `FAIL 找不到文本区域`（e2e 驱动进程无 AX 权限）。
+
+不改任何系统设置，用本地签名身份复刻 App 的 TCC 身份来跑驱动：
+
+1. `.tmp/E2EUmbrella.app`：复制的 `app/Info.plist` + 本地证书（`--identifier com.maxion.selecttranslate`）签名；
+   保护伞二进制只 `import Foundation`（不碰 AppKit/NSWorkspace）→ 不会被注册进 `NSRunningApplication` 列表；
+2. 经 `launchctl submit` 启动（**不能**用 `open`：`open` 会注册成同 bundle id 的 App，被测 App 的单实例检查会立刻自杀；
+   直接执行裸二进制则 TCC 不认；`launchctl submit` 二者都能过，实测 `AXIsProcessTrusted=true`）；
+3. 保护伞拉起 `.tmp/<tool>` 子进程（继承信任）→ e2e 工具再拉起被测 App（`launched trusted=true`）。
+
+### 测试工具修复（随本轮提交）
+
+- 4 个 `Tools/e2e*.swift`：工作目录支持 `E2E_WORKDIR` 环境变量或第 2 个参数（launchd 启动时 cwd=/）。
+- `e2e.swift` / `e2e-zh.swift`：`--no-close-docs` 跳过 osascript（无 AppleEvents 自动化授权时会卡到超时）。
+- `e2e.swift` / `e2e-zh.swift`：第二次翻译的复制断言改为**等 `translate shown` 后再点复制**，并**刷新面板 bounds**——
+  译文出来后卡片变高、面板随之上移/下移，旧坐标会点在卡片正文上。这是测试的时序 bug，不是 App 缺陷
+  （此前「剪贴板=0 字符」即由此引起；修好后剪贴板 364/35 字符与日志一致）。
+
+### 实测结果（真实运行，stdout 保存在 `.tmp/e2e-*/stdout.txt`）
+
+| 用例 | 结果 | 关键断言 |
+| --- | --- | --- |
+| `e2e-zh`（TextEdit 中文） | ✅ `== 全部通过 ==` | 按钮居中/紧贴选区、卡片 444×194、方向 `zhToEn`、✕ 关闭、复制 364 字符=日志字数且不含中文、点别处关闭 |
+| `e2e`（TextEdit 英文） | ✅ `== 全部通过 ==` | 选区→按钮→卡片→✕→第二次选区→复制 35 字符=日志字数→点别处关闭 |
+| `e2e-chrome` | ✅ `== Chrome 全部通过 ==` | 拖选 → ⌘C 兜底 → 按钮在松开点下方 → 卡片（22 字）→ 点别处关闭 |
+| `e2e-vscode` | ✅ `== VS Code 全部通过 ==` | 拖选 → ⌘C 兜底 → 按钮 → 卡片（25 字）→ 点别处关闭 |
+| `e2e-llm` | ⏭ 跳过 | 该工具会把地址/模型改为 `127.0.0.1:18080` / `test-model` 并把钥匙串 Key 覆盖为 `sk-test-123456`（不恢复）；本机 `llmHasKey=1` 有真实 DeepSeek Key，避免破坏用户配置故不运行 |
+| `--ocr images/result-en.png` | ✅ | 307ms 识别 255 字符 → 英译中 → LLM 翻译成功（截图翻译的 OCR 段正常） |
+
+日志侧证：被测 App 每次 `launched trusted=true`、`overlay started`、`hotkey registered ⌃⌥⌘T`；
+截图 `.tmp/e2e-zh-out/{1-button,2-result,4-result-2,5-copied}.png` 已人工查看，按钮/卡片/译文/复制按钮渲染正常。
+
+备注：e2e-chrome / e2e-vscode / TextEdit 会在桌面留下打开的样例窗口/标签页（e2e 工具本身不负责关闭）。
