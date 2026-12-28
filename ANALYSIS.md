@@ -188,7 +188,7 @@ git show 3a971bc --stat          # 核实 AppleTranslator 未改动
 
 | 步骤 | 内容 | 结果 |
 | --- | --- | --- |
-| 1 | 提交/推送上一轮改动并看 CI | ⏸ 未执行：按规则不擅自 commit/push，待你把两轮改动一起提交并推送后观察 Actions「安全自检」「校验产物」两步 |
+| 1 | 提交/推送改动并看 CI | ✅ 已提交并推送 `ef64c85`（main）；Actions run `52201366682` 用 4m29s **全部通过**：安全自检 **41 PASS / 0 FAIL / 1 SKIP（ad-hoc）/ `== 全部通过 ==`**；备注：「冒烟」步骤里腾讯 5 次超时 FAIL 被 `\|\| echo` 吞掉（CI 网络环境，非门禁） |
 | 2 | 本机 GUI 端到端回归（`make test`、Chrome/VS Code、截图翻译） | ⛔ 阻塞：`--permissions` 显示辅助功能/屏幕录制均未授权；实测 `make e2e` 输出 `frontmost=文本编辑`、`FAIL 找不到文本区域`（终端未授予辅助功能，e2e 工具无法读 AX）。需用户授权后重跑 |
 | 3 | 代码卫生小修 | ✅ `SelectionService.usedClipboard` 仅剪贴板兜底真正成功时才置 true；`OverlayController` 删重复 `orderFrontRegardless`；`screen(for:)` 改 `NSScreen?` + `fallbackScreenFrame` 去掉强解包；`Log.configure` 去 `fileURL!` |
 | 4 | E2E 入口补全 | ✅ `Makefile`：`tools` 编译 5 个工具，新增 `e2e-chrome` / `e2e-vscode` / `e2e-llm` / `mock-llm` 目标；新增 `Tools/mock-llm.py`（标准库 OpenAI 兼容假服务，127.0.0.1:18080）；修 `e2e-vscode.swift` 用法文案；README 命令表/Tools 清单/验证表述同步 |
