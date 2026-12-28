@@ -13,7 +13,9 @@ enum E2E {
     // （经 LaunchServices / launchctl 启动时 cwd 可能是 /，需要显式指定）
     static let workdir: String = {
         if let override = ProcessInfo.processInfo.environment["E2E_WORKDIR"], !override.isEmpty { return override }
-        if CommandLine.arguments.count > 2, !CommandLine.arguments[2].isEmpty { return CommandLine.arguments[2] }
+        if CommandLine.arguments.count > 2,
+           !CommandLine.arguments[2].isEmpty,
+           !CommandLine.arguments[2].hasPrefix("--") { return CommandLine.arguments[2] }
         return FileManager.default.currentDirectoryPath + "/.tmp/e2e-out"
     }()
     static var appKitHeight: CGFloat { NSScreen.screens.first?.frame.height ?? 0 }
