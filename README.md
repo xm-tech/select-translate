@@ -33,10 +33,10 @@ macOS 菜单栏小工具：**在任何 App 里选中文字 → 选区下方浮�
 
 ### 方式一：下载现成的 App（推荐给普通用户）
 
-去 [Releases](https://github.com/xm-tech/select-translate/releases) 下载最新的 `SelectTranslate-1.1.zip`（以后版本号会变），
+去 [Releases](https://github.com/xm-tech/select-translate/releases) 下载最新版本的 `SelectTranslate-<版本>.zip`，
 解压后把 `SelectTranslate.app` 拖进「应用程序」（或 `~/Applications`）。
 
-这个 App 是 **ad-hoc 签名**（没有 Apple 开发者证书），所以第一次打开可能提示「无法验证开发者」：
+这个 App 用**本地自签名证书**签名（没有 Apple 开发者证书，也未公证），所以第一次打开可能提示「无法验证开发者」：
 
 - 在 Finder 里 **右键 → 打开**，再确认一次；或
 - 终端执行 `xattr -dr com.apple.quarantine SelectTranslate.app` 后双击
@@ -63,7 +63,9 @@ cd select-translate        # 仓库根目录
 > 权限按「签名身份」记录。本项目默认使用**本地自签名证书**签名（`scripts/setup-signing.sh` 生成），
 > 证书与私钥放在**仓库之外**（`~/Library/Application Support/SelectTranslate/signing/`），
 > keychain 密码随机生成后存入登录钥匙串；签名身份在重建后保持不变，因此**更新后不需要重新授权**。
-> 如果没有跑过 `setup-signing.sh`，`build.sh` 会退化成 ad-hoc 签名，此时每次重建都会让授权失效。
+> 全新克隆（或删掉了签名目录）时，`build.sh` 会自动跑一次 `setup-signing.sh` 生成本地身份；
+> 如需纯 ad-hoc 构建可传 `AUTO_SIGNING=0`。注意：ad-hoc 构建没有写入预期证书根，
+> App 启动时会因签名自检不通过而进入「受限模式」（不读选区、不截图），只适合调试。
 
 ### 划词不出按钮？（更新后最常见）
 
@@ -201,9 +203,12 @@ make test       # 翻译链路自测 + 中英两套端到端用例
 | `make axtest` | 打印当前前台 App 的选区信息（排查读不到选区） |
 | `make snapshot` | 渲染结果卡片截图到 `.tmp/snap` |
 | `make e2e` / `make e2e-zh` | TextEdit 英文 / 中文端到端用例 |
+| `make e2e-chrome` / `make e2e-vscode` | Chrome / VS Code 拖选端到端（需对应 App 已安装） |
+| `make e2e-llm` | LLM 设置窗口端到端（自带 mock LLM `127.0.0.1:18080`，需先 `make install`） |
+| `make mock-llm` | 单独启动本地假 LLM（供手动联调） |
 | `--llmtest 文件` | 用已配置的 LLM 翻一段文本（命令行对比） |
 | `--llm-selftest 输出文件` | App 内验证钥匙串读写 + 一次真实 LLM 请求，结束后恢复配置 |
-| `make test` | `selftest` + 两套 `e2e` |
+| `make test` | `security` + `selftest` + 两套 TextEdit `e2e` |
 | `make release` | 打 `SelectTranslate-<版本>.zip` + sha256 |
 | `make clean` | 清理 `dist/`、`.tmp/`、`.build/` |
 
@@ -212,7 +217,7 @@ make test       # 翻译链路自测 + 中英两套端到端用例
 ## 开发
 
 ```bash
-./scripts/build.sh          # swiftc 编译 + 生成图标 + 打包 + ad-hoc 签名
+./scripts/build.sh          # swiftc 编译 + 生成图标 + 打包 + 本地签名（无签名身份时自动生成）
 ./scripts/install.sh        # build.sh + 安装到 ~/Applications + 启动
 ./scripts/regrant.sh        # 重新授权辅助功能（每次重新构建后都要跑）
 ```
@@ -250,13 +255,18 @@ Sources/SelectTranslate/
 
 Tools/                   端到端验证用的独立小程序（不属于 App）
   e2e.swift              TextEdit：精确选区 → 按钮位置 → 点译 → ✕ / 复制 / 点别处关闭
+  e2e-zh.swift           TextEdit：中文选区 → 中译英方向识别 → 复制英文
   e2e-chrome.swift       Chrome：拖选 → ⌘C 兜底 → 按钮 → 翻译 → 关闭
   e2e-vscode.swift       VS Code：同上（Electron 场景）
+  e2e-llm.swift          驱动「LLM 翻译设置」窗：填地址/模型/Key → 保存 → 测试连接
+  mock-llm.py            e2e-llm 用的本地假 LLM（OpenAI 兼容，仅监听 127.0.0.1:18080）
   axtree.swift           打印任意 App 的辅助功能树摘要（排查选区读不到的问题）
   chrometest.swift       在 Chrome 里合成 ⌘A 后读选区，验证 AX 能力
 ```
 
-三套端到端用例已验证通过（TextEdit / Chrome / VS Code），断言覆盖：按钮出现在选区下方、结果卡片出现、译文写入日志、✕ 关闭、复制到剪贴板、点别处关闭。
+端到端用例：`e2e` / `e2e-zh`（TextEdit 中英两套）、`e2e-chrome` / `e2e-vscode`（⌘C 兜底链路）、`e2e-llm`（LLM 设置窗），
+断言覆盖：按钮出现在选区下方、结果卡片出现、译文写入日志、✕ 关闭、复制到剪贴板、点别处关闭。
+它们需要本机图形界面，且运行终端必须有「辅助功能」授权（详见下方注意事项）。
 
 > 注意：端到端用例自己要用辅助功能（AX）驱动别的 App，运行它的终端也必须勾选「辅助功能」。重新构建/重签名后 macOS 会让这些授权失效，这时要么在系统设置里重新勾选终端，要么以 `make axtest` 用已授权的 App 自身排查选区。
 

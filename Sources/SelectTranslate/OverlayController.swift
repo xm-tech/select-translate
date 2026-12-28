@@ -361,9 +361,6 @@ final class OverlayController {
         resultCard.configureLoading(appName: selection.appName, direction: effective)
         positionResultPanel()
         resultPanel.orderFrontRegardless()
-        if !resultPanel.isVisible {
-            resultPanel.orderFrontRegardless()
-        }
         Log.info("translate start chars=\(selection.text.count) direction=\(effective.rawValue) app=\(selection.bundleID ?? selection.appName)")
 
         let preferred = Settings.provider
@@ -428,7 +425,7 @@ final class OverlayController {
     // MARK: - 位置计算
 
     private func buttonOrigin(for selection: SelectionInfo, panelSize: NSSize) -> CGPoint {
-        let visible = screen(for: selection).visibleFrame
+        let visible = screen(for: selection)?.visibleFrame ?? Self.fallbackScreenFrame
         let target = selection.rect ?? CGRect(origin: NSEvent.mouseLocation, size: .zero)
         let gap: CGFloat = 8
 
@@ -449,7 +446,7 @@ final class OverlayController {
     }
 
     private func cardOrigin(for selection: SelectionInfo?, size: NSSize) -> CGPoint {
-        let visible = screen(for: selection).visibleFrame
+        let visible = screen(for: selection)?.visibleFrame ?? Self.fallbackScreenFrame
         let target = selection?.rect ?? CGRect(origin: NSEvent.mouseLocation, size: .zero)
         let gap: CGFloat = 10
 
@@ -468,7 +465,10 @@ final class OverlayController {
         return CGPoint(x: x, y: y)
     }
 
-    private func screen(for selection: SelectionInfo?) -> NSScreen {
+    /// 无屏环境（无头/极端情况）下的安全矩形，避免强解包崩溃。
+    private static let fallbackScreenFrame = CGRect(x: 0, y: 0, width: 1440, height: 900)
+
+    private func screen(for selection: SelectionInfo?) -> NSScreen? {
         if let rect = selection?.rect,
            let screen = NSScreen.screens.first(where: { $0.frame.intersects(rect) }) {
             return screen
@@ -476,7 +476,7 @@ final class OverlayController {
         let mouse = NSEvent.mouseLocation
         return NSScreen.screens.first(where: { $0.frame.contains(mouse) })
             ?? NSScreen.main
-            ?? NSScreen.screens.first!
+            ?? NSScreen.screens.first
     }
 
     private static func clamp(_ value: CGFloat, _ lower: CGFloat, _ upper: CGFloat) -> CGFloat {

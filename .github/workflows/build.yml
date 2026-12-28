@@ -16,6 +16,10 @@ jobs:
     # Apple 翻译模块（-DNO_APPLE_TRANSLATION）——这里只验证「其余代码能编译、能打包」。
     # 正式 Release 由维护者在 macOS 26+ SDK 的机器上构建后手动发布。
     runs-on: macos-15-intel
+    env:
+      # CI 不依赖 runner 的登录钥匙串生成签名身份，保持 ad-hoc 构建；
+      # 安全自测会对签名项如实报 SKIP（强制校验由 App 运行时的受限模式兜底）。
+      AUTO_SIGNING: "0"
     steps:
       - uses: actions/checkout@v4
         with:

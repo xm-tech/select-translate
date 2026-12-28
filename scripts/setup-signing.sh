@@ -57,7 +57,7 @@ else
     KC_PASS="$(openssl rand -hex 24)"
     security add-generic-password -U -s "$PASS_SERVICE" -a "$PASS_ACCOUNT" \
         -w "$KC_PASS" -T /usr/bin/security >/dev/null
-    echo "==> 已生成随机 keychain 密码，并存入登录钥匙串（$PASS_SERVICE）"
+    echo "==> 已生成随机 keychain 密码，并存入登录钥匙串（${PASS_SERVICE}）"
 fi
 
 if [[ ! -f "$SIGN_DIR/cert.pem" ]]; then
@@ -91,6 +91,6 @@ fi
 HASH="$(security find-certificate -c "$CERT_NAME" -p "$KC" | openssl x509 -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':')"
 echo "==> 签名身份就绪：$CERT_NAME"
 echo "    证书 SHA-1：$HASH"
-echo "    keychain：$KC（密码在登录钥匙串 $PASS_SERVICE）"
+echo "    keychain：${KC}（密码在登录钥匙串 ${PASS_SERVICE}）"
 echo
 echo "下一步：./scripts/build.sh && ./scripts/install.sh"

@@ -58,7 +58,13 @@ final class Translator {
         // 上限：误选整篇文档时也只翻译前 5000 字。
         let text = SecurityPolicy.clamp(trimmed, to: Settings.maxCharacters)
         let direction: TranslationDirection = requested == .auto ? TranslationDirection.detect(text) : requested
-        let cacheKey = "\(preferred.rawValue)|\(direction.rawValue)|\(text)"
+        // 缓存键必须带上「是否允许联网」与 LLM 配置：否则打开「仅本地翻译」或换模型/清除 Key 后，
+        // 会直接命中此前在线翻译留下的结果（不发请求，但行为与菜单显示的生效路由不一致）。
+        let cacheKey = Self.cacheKey(preferred: preferred,
+                                     direction: direction,
+                                     text: text,
+                                     networkAllowed: Settings.networkTranslation,
+                                     llmFingerprint: Self.llmFingerprint())
         if let hit = cached(for: cacheKey) { return hit }
 
         let order = try await providerOrder(preferred: preferred, direction: direction, textLength: text.count)
@@ -110,6 +116,20 @@ final class Translator {
         case .failure(let error):
             throw ProviderError(message: error.message)
         }
+    }
+
+    /// 纯函数：拼缓存键（自测直接覆盖「仅本地/联网」「LLM 配置变化」必须得到不同键）。
+    static func cacheKey(preferred: ProviderChoice,
+                         direction: TranslationDirection,
+                         text: String,
+                         networkAllowed: Bool,
+                         llmFingerprint: String) -> String {
+        "\(preferred.rawValue)|\(direction.rawValue)|\(networkAllowed ? "net" : "local")|\(llmFingerprint)|\(text)"
+    }
+
+    /// LLM 当前配置的指纹：地址 / 模型 / 是否已保存 Key（只读非敏感标记，不读钥匙串）。
+    static func llmFingerprint() -> String {
+        "\(LLMStore.hostDescription)|\(LLMStore.model)|\(LLMStore.hasSavedKey ? "key" : "nokey")"
     }
 
     private func cached(for text: String) -> TranslationResult? {

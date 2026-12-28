@@ -9,8 +9,8 @@ if let index = arguments.firstIndex(of: "--log"), index + 1 < arguments.count {
 Log.info("launch args=\(arguments.dropFirst().joined(separator: " "))")
 
 if arguments.contains("--security-selftest") {
-    SelfTest.runSecuritySelftest()
-    exit(0)
+    // 失败时返回非零退出码，避免 CI / make security 把失败当成通过
+    exit(SelfTest.runSecuritySelftest())
 }
 
 if let index = arguments.firstIndex(of: "--quality"), index + 1 < arguments.count {
@@ -31,7 +31,7 @@ if arguments.contains("--llm-purge-legacy") {
 
 if arguments.contains("--llm-clear-key") {
     LLMStore.clearKey()
-    print("已清除 LLM API Key（含旧 service 的历史条目），下次打开菜单不会再触发钥匙串授权框")
+    print("已清除 LLM API Key（仅当前 service；旧 service 的历史条目用 --llm-purge-legacy）")
     exit(0)
 }
 

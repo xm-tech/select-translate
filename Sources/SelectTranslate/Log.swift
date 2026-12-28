@@ -13,8 +13,9 @@ enum Log {
 
     static func configure(path: String?) {
         guard let path, !path.isEmpty else { return }
-        fileURL = URL(fileURLWithPath: path)
-        let dir = fileURL!.deletingLastPathComponent()
+        let url = URL(fileURLWithPath: path)
+        fileURL = url
+        let dir = url.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     }
 

@@ -11,14 +11,15 @@ APP_BIN := $(APP_DIR)/Contents/MacOS/$(APP_NAME)
 DIST_DIR := dist/$(APP_NAME).app
 DIST_BIN := $(DIST_DIR)/Contents/MacOS/$(APP_NAME)
 LOG := $(HOME)/Library/Logs/$(APP_NAME).log
-VERSION ?= 1.6
+VERSION ?= $(shell /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' app/Info.plist 2>/dev/null || echo 1.7)
 TARGET_ARCH ?= arm64
 SWIFT_FLAGS := -O -swift-version 5 -target $(TARGET_ARCH)-apple-macos13.0 -module-cache-path .tmp/modcache
 export VERSION TARGET_ARCH
 
 .DEFAULT_GOAL := help
 .PHONY: help build install regrant setup run stop logs doctor \
-        selftest appletest axtest snapshot icon tools e2e e2e-zh security test clean release
+        selftest appletest axtest snapshot icon tools e2e e2e-zh e2e-chrome e2e-vscode e2e-llm mock-llm \
+        security test clean release
 
 help: ## 显示可用命令
 	@echo ""
@@ -72,8 +73,12 @@ icon: build ## 重新生成 App 图标（app/AppIcon.icns）
 	./scripts/build.sh
 
 tools: ## 编译端到端测试工具
+	mkdir -p .tmp
 	swiftc $(SWIFT_FLAGS) Tools/e2e.swift -o .tmp/e2e
 	swiftc $(SWIFT_FLAGS) Tools/e2e-zh.swift -o .tmp/e2e-zh
+	swiftc $(SWIFT_FLAGS) Tools/e2e-chrome.swift -o .tmp/e2e-chrome
+	swiftc $(SWIFT_FLAGS) Tools/e2e-vscode.swift -o .tmp/e2e-vscode
+	swiftc $(SWIFT_FLAGS) Tools/e2e-llm.swift -o .tmp/e2e-llm
 
 e2e: build tools ## 英文划词端到端（TextEdit：选区、按钮、卡片、✕、复制、点别处）
 	@$(MAKE) stop
@@ -84,6 +89,29 @@ e2e-zh: build tools ## 中文划词端到端（中译英方向识别 + 复制英
 	@$(MAKE) stop
 	rm -rf .tmp/e2e-zh-out
 	./.tmp/e2e-zh "$(DIST_BIN)"
+
+e2e-chrome: build tools ## Chrome 划词端到端（拖选 → ⌘C 兜底 → 按钮 → 翻译 → 关闭）
+	@$(MAKE) stop
+	rm -rf .tmp/e2e-chrome-out
+	./.tmp/e2e-chrome "$(DIST_BIN)"
+
+e2e-vscode: build tools ## VS Code 划词端到端（Electron ⌘C 兜底链路）
+	@$(MAKE) stop
+	rm -rf .tmp/e2e-vscode-out
+	./.tmp/e2e-vscode "$(DIST_BIN)"
+
+e2e-llm: build tools ## LLM 设置窗端到端（自带本地 mock LLM 127.0.0.1:18080，需先 make install）
+	@test -x "$(APP_BIN)" || { echo "找不到 $(APP_BIN)，请先 make install"; exit 1; }
+	@$(MAKE) stop
+	@python3 Tools/mock-llm.py > .tmp/mock-llm.log 2>&1 & echo $$! > .tmp/mock-llm.pid
+	@sleep 1
+	@./.tmp/e2e-llm "$(APP_DIR)"; rc=$$?; \
+		kill "$$(cat .tmp/mock-llm.pid 2>/dev/null)" 2>/dev/null || true; \
+		rm -f .tmp/mock-llm.pid; \
+		exit $$rc
+
+mock-llm: ## 启动本地假 LLM（127.0.0.1:18080，供 e2e-llm / 手动测试，Ctrl+C 退出）
+	python3 Tools/mock-llm.py
 
 security: build ## 安全自检（HTTPS/上限/日志/仅本地/签名）
 	"$(DIST_BIN)" --security-selftest

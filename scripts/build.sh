@@ -11,7 +11,7 @@ BUNDLE="$ROOT/dist/$APP_NAME.app"
 TMP="$ROOT/.tmp"
 CACHE="$TMP/modcache"
 SOURCES="$ROOT/Sources/SelectTranslate"
-VERSION="${VERSION:-1.7}"
+VERSION="${VERSION:-$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ROOT/app/Info.plist" 2>/dev/null || echo 1.7)}"
 TARGET_ARCH="${TARGET_ARCH:-arm64}"
 
 mkdir -p "$TMP" "$CACHE"
@@ -71,15 +71,34 @@ printf 'APPL????' > "$BUNDLE/Contents/PkgInfo"
 # 签名身份放在仓库之外：任何能读仓库的人都不应拿到签名私钥。
 SIGNING_DIR="${SIGNING_DIR:-$HOME/Library/Application Support/SelectTranslate/signing}"
 SIGNING_KEYCHAIN="${SIGNING_KEYCHAIN:-$SIGNING_DIR/signing.keychain-db}"
-if [[ -z "${SIGNING_KEY_PASS:-}" ]]; then
-    # keychain 密码本身也存在登录钥匙串里，脚本不落明文。
-    SIGNING_KEY_PASS="$(security find-generic-password -s com.maxion.selecttranslate.signing -a keychain-password -w 2>/dev/null || true)"
-fi
 SIGNING_CERT_NAME="${SIGNING_CERT_NAME:-SelectTranslate Local Signing}"
 SIGNING_HASH=""
-if [[ -f "$SIGNING_KEYCHAIN" ]]; then
-    security unlock-keychain -p "$SIGNING_KEY_PASS" "$SIGNING_KEYCHAIN" >/dev/null 2>&1 || true
-    SIGNING_HASH="$(security find-certificate -c "$SIGNING_CERT_NAME" -p "$SIGNING_KEYCHAIN" 2>/dev/null         | openssl x509 -noout -fingerprint -sha1 2>/dev/null | cut -d= -f2 | tr -d ':')"
+
+load_signing_identity() {
+    if [[ -z "${SIGNING_KEY_PASS:-}" ]]; then
+        # keychain 密码本身也存在登录钥匙串里，脚本不落明文。
+        SIGNING_KEY_PASS="$(security find-generic-password -s com.maxion.selecttranslate.signing -a keychain-password -w 2>/dev/null || true)"
+    fi
+    SIGNING_HASH=""
+    if [[ -f "$SIGNING_KEYCHAIN" ]]; then
+        security unlock-keychain -p "$SIGNING_KEY_PASS" "$SIGNING_KEYCHAIN" >/dev/null 2>&1 || true
+        SIGNING_HASH="$(security find-certificate -c "$SIGNING_CERT_NAME" -p "$SIGNING_KEYCHAIN" 2>/dev/null \
+            | openssl x509 -noout -fingerprint -sha1 2>/dev/null | cut -d= -f2 | tr -d ':')"
+    fi
+}
+
+load_signing_identity
+# 还没有签名身份（全新克隆 / CI）：自动生成一个，避免 ad-hoc 签名让 App 启动时
+# 因缺少 STExpectedCertRoot 进入「受限模式」（什么都不能做）。
+# 注意：只在 keychain 文件不存在时自动生成，已存在但解锁失败时不碰它（避免密码错乱）。
+# 需要纯 ad-hoc 构建时传 AUTO_SIGNING=0。
+if [[ -z "$SIGNING_HASH" && ! -f "$SIGNING_KEYCHAIN" && "${AUTO_SIGNING:-1}" != "0" ]]; then
+    echo "==> 尚未准备本地签名身份，自动运行 scripts/setup-signing.sh（AUTO_SIGNING=0 可关闭）"
+    if "$ROOT/scripts/setup-signing.sh" >/dev/null; then
+        load_signing_identity
+    else
+        echo "    自动准备签名身份失败，退回 ad-hoc 签名" >&2
+    fi
 fi
 
 # 把预期证书根写进 Info.plist，App 启动时据此做签名自检（防替换）。
@@ -101,7 +120,8 @@ if [[ -n "$SIGNING_HASH" ]]; then
     codesign --force --sign "$SIGNING_HASH" --keychain "$SIGNING_KEYCHAIN" \
         $RUNTIME_FLAG --identifier "$BUNDLE_ID" --timestamp=none "$BUNDLE" 2>&1 | sed 's/^/    /'
 else
-    echo "==> 签名（ad-hoc；每次重建都会让系统授权失效，建议先运行 scripts/setup-signing.sh）"
+    echo "==> 签名（ad-hoc；每次重建都会让系统授权失效，且 App 启动会进入受限模式）"
+    echo "    建议运行一次 scripts/setup-signing.sh（或不要设 AUTO_SIGNING=0）"
     codesign --force --sign - $RUNTIME_FLAG --identifier "$BUNDLE_ID" --timestamp=none "$BUNDLE" 2>&1 | sed 's/^/    /'
 fi
 

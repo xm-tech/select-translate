@@ -1,0 +1,211 @@
+# SelectTranslate 项目分析（2026-12-28）
+
+分析对象：`~/ai-studio/select-translate`，HEAD `30975a6`（2026-12-10，版本 1.7 代码线）。
+环境：macOS 27.3.1 / SDK 27.3 / Swift 6.4.4（swift-version 5 模式）/ arm64。
+
+## 1. 一句话结论
+
+这是一个完成度很高、工程质量在个人工具里属于上乘的 macOS 菜单栏划词/截图翻译工具（≈5.1k 行 Swift + 1.6k 行测试工具），
+架构清晰、安全边界设计扎实；但当前存在 **1 个真实功能缺陷（Apple 长文中译英粘连）、2 个工程闸门失效（自测 FAIL 却被吞掉、全新构建直接进受限模式）、若干文档/版本漂移**。
+核心链路可以正常构建和运行，风险集中在"门面/交付"而非"玩法本身"。
+
+## 2. 项目概览
+
+| 项 | 值 |
+| --- | --- |
+| 类型 | macOS 菜单栏 App（LSUIElement，无 Dock 图标），原生 AppKit |
+| 语言/构建 | Swift 5 模式，**不使用 Xcode/SwiftPM**，`scripts/build.sh` 直接 `swiftc` + 手工组装 `.app` |
+| 最低系统 | macOS 13；Apple 本地翻译需 macOS 26+（SDK<26 自动 `-DNO_APPLE_TRANSLATION`） |
+| 体积 | Sources 5063 行 / 21 文件；Tools 1558 行 / 9 文件；README 326 行；SECURITY 86 行 |
+| 签名 | 本地自签名证书（仓库外 keychain）+ hardened runtime；证书根哈希写入 Info.plist 供启动自检 |
+| 分发 | dist/SelectTranslate.app、`SelectTranslate-<v>.zip` + sha256；CI 仅 macos-15-intel 交叉编译验证 |
+| 历史 | 10 个提交，2026-11-22 ~ 2026-12-10，版本 1.1 → 1.7 |
+
+## 3. 架构与模块地图
+
+```
+main.swift              CLI 模式分发（--selftest/--security-selftest/--quality/--llm-* / --ocr / --icon…），否则起 NSApplication
+AppDelegate             菜单栏、热键 ⌃⌥⌘T、单实例、启动签名自检、诊断、授权引导
+├─ OverlayController     0.7s 轮询选区 → 浮出「译」按钮 → 翻译 → 卡片 → 点别处/Esc 关闭；截图翻译入口
+│   └─ OverlayViews      PillView / ResultCardView（全自绘深色卡片）
+├─ SelectionService      AX 读选区（≤4 层上溯、secure field 跳过）＋ ⌘C 剪贴板兜底（暂存-还原、保护 App 黑名单）
+├─ RegionCapture        多屏框选浮层；ScreenCapture：CGWindowListCreateImage + 权限
+├─ TextRecognizer        Vision OCR，accurate×2 → fast×3 放大兜底，行尾连字符合并
+├─ Translator            provider 链 + 缓存 + 路由（ProviderPlan 纯函数）+ TextChunker
+│   ├─ AppleTranslator   Translation 框架（macOS 26+，@MainActor）
+│   └─ LLMTranslator     OpenAI 兼容，<source> 包裹防注入、响应校验、2MB 上限
+├─ LLMSettings/Window    LLMStore(UserDefaults) + Keychain(API Key) + 设置窗
+├─ SecurityPolicy        所有硬性上限/判定集中处（HTTPS、2MB、5000 字、20 块、OCR 上限…）
+├─ SecurityCheck         启动时校验签名证书根 → 不符则 OverlayController.blockForIntegrity（受限模式）
+├─ Log                   0600、1MB 轮转、只记元数据、可关 info
+└─ Settings              ProviderChoice / TranslationDirection(.detect 2:1 加权) / UserDefaults 开关
+```
+
+设计亮点：
+- **纯函数化决策**：`ProviderPlan.plan/effectiveRoute`、`TextChunker`、`TranslationDirection.detect` 全部可脱离 UI 自测，菜单文案与实际路由同源。
+- **安全边界集中**：`SecurityPolicy` 单点定义上限与协议校验，自测直接覆盖；网络请求统一走 `ProviderKind.send`（HTTPS/状态码/2MB/HTML 劫持检测）。
+- **隐私承诺落到代码**：剪贴板兜底先备份再还原且仅拖拽/双击触发；密码类 App 黑名单 + `IsSecureEventInputEnabled()` 双保险；日志不写原文。
+- **无第三方依赖**、无 `try!`/`as!`、几乎无强解包（仅 `NSScreen.screens.first!` 与 `Log.fileURL!` 两处）。
+- LLM 的提示词注入缓解（`<source>` + system 声明）、Key 仅钥匙串、菜单/诊断只读布尔标记（避免钥匙串弹框卡主线程）——这些问题在历史提交里都有针对性修复。
+
+## 4. 实测验证（本次实际运行）
+
+| 命令 | 结果 |
+| --- | --- |
+| `./scripts/build.sh` | ✅ 成功；证书根自检值 `799E9E54…` 写入 Info.plist；产物版本 1.7；有若干 Swift Sendable 警告 |
+| `dist/.../SelectTranslate --security-selftest` | ⚠️ **37 项通过 / 1 项失败**：`FAIL 清除 Key 后当前条目消失（旧 service 不再读取）`，末行 `== 有 1 项失败 ==`，但退出码 **0** |
+| `--permissions` | 辅助功能：未授权；屏幕录制：未授权（本机未在系统设置授权，属正常） |
+| `--appletest` | ✅ en→zh / zh→en 语言包均已下载，实测 511ms / 88ms 出结果 |
+| `--quality .tmp/long-zh2.txt`（1491 字中文） | ⚠️ Apple 输出出现 `…correct.This is the 49th sentence…`（**段间无空格粘连**，见 §5-C）；Google 此次也可达（1028ms） |
+| `--selftest` | 未跑完：本机 curl 实测 `transmart.qq.com` 与 `translate.googleapis.com` 超时（疑似代理未生效），12 次调用 × 25s 超时 > 120s |
+| ad-hoc 副本 `--security-selftest` | 复制 dist 删除 `STExpectedCertRoot` 并 `codesign --sign -` 后：输出 `签名：未签名或签名无效` + `FAIL bundle 签名符合预期` |
+| `git ls-files` | `docs/` 被 `.gitignore` 忽略（11 张截图未入库）；`images/` 4 张已入库 |
+
+## 5. 问题清单（按优先级）
+
+### A.（P1，工程闸门失效）安全自测有 1 项必挂，且进程永远退出 0
+
+- 现象：`--security-selftest` 打印 `FAIL 清除 Key 后当前条目消失…`、`== 有 1 项失败 ==`，但 `main.swift:12-13` 无条件 `exit(0)`。
+- 根因（断言写反）：`SelfTest.swift:270`
+  `Keychain.legacyServices.allSatisfy { !Keychain.currentService.contains($0) }`
+  `currentService = "com.maxion.selecttranslate.llm.v2"` 必然**包含** legacy `"com.maxion.selecttranslate.llm"`，条件恒 false。
+  正确写法应是 `$0 != Keychain.currentService`（意图是"新 service 不等于旧 service"）。
+- 影响：`make security` / `make test` / CI 的 `--security-selftest` 步骤**任何失败都拦不住**（CI 只跑命令不 grep 输出）；且 CI 无签名身份 → ad-hoc → `bundle 签名符合预期` 也必然 FAIL，被 `exit(0)` 静默带过。
+
+### B.（P1，首次上手即不可用）全新克隆按 README「方式二」构建 → App 启动即受限模式
+
+- README 方式二让用户跑 `./scripts/install.sh`；`install.sh` 只调 `build.sh`，不会调 `setup-signing.sh`。
+- 没有签名 keychain 时 `build.sh` 退化为 ad-hoc，且**不写 `STExpectedCertRoot`**。
+- `SecurityCheck.integrity()`：ad-hoc 取不到证书 → `.unsigned`（或 `.signedWithOtherIdentity`）≠ `.signedByExpectedCert` → `AppDelegate.swift:44-46` 调用 `blockForIntegrity` → **不轮询选区、不截图、弹"已进入受限模式"**。
+- 实测证据：对 dist 副本删 `STExpectedCertRoot` + ad-hoc 重签后运行自测，输出 `签名：未签名或签名无效`、`FAIL bundle 签名符合预期`。
+- README 第 66 行只写"会退化成 ad-hoc，此时每次重建都会让授权失效"——严重低估：实际是 App 直接不可用。`--allow-unsigned` 是隐藏后门，文档未提。
+- 建议：`build.sh` 在无签名身份时自动调用 `setup-signing.sh`（或至少 `install.sh` 里自动跑）；`SecurityCheck` 对"未配置期望证书但为本机构建"给出可操作提示而非直接锁死。
+
+### C.（P1，真实功能缺陷）Apple 本地翻译仍 1200 字分段且空串拼接，长文中译英单词粘连
+
+- README:152 与提交 `3a971bc` 的说明都写"Apple 本地翻译整段一次（上限 5000 字），不再 1200 字分段"，但 `git show 3a971bc -- AppleTranslator.swift` 为空——**该改动从未落地**。
+- 代码：`AppleTranslator.swift:69` `TextChunker.chunks(text, limit: 1200)`；`:81` `let joiner = text.contains("\n") ? "\n" : ""`（中译英不加空格）。
+- 实测：1491 字中文（无换行，句号分隔）→ Apple 分为 2 段 → 输出 `…is correct.This is the 49th sentence…`，正是提交里声称已修的 `English.Next` 粘连；且分段丢失上下文，与文档承诺相反。
+- 修复：Apple 分支直接整段发送（`Settings.maxCharacters = 5000` 已在入口 clamp），或至少改用 `ProviderKind.joinParts`（按方向补空格）。
+
+### D.（P2）翻译缓存绕过了「仅本地」与配置变更
+
+- `Translator.swift:61-64`：先查缓存 `if let hit = cached(for: cacheKey) { return hit }`，**之后**才 `providerOrder(...)` 判断「仅本地」。
+- 可复现路径：`provider=auto`、无 Apple 语言包 → 译某段文本走腾讯并写入缓存（key `auto|enToZh|text`）→ 打开「仅本地翻译」（`toggleNetworkTranslation` 不会把 `auto` 改成 `apple`）→ 再译同一段：命中缓存直接返回「腾讯翻译」结果，而菜单显示"仅本地 → Apple 本地翻译"；未装语言包本该报错却被缓存掩盖。虽然不发新请求（不违反"绝不联网"字面承诺），但行为与承诺/UI 不一致。
+- 附带：缓存 key 不含 `LLMStore.model/endpoint` 与 `networkTranslation`，清除 Key / 换模型后旧结果仍在（进程内最多 80 条）。
+- 修复：缓存 key 加 `networkAllowed`（或"仅本地时跳过缓存"），并在 local-only 命中非 local 结果时失效重算。
+
+### E.（P2）版本号四处不一致，发布入口不同结果不同
+
+| 位置 | 值 |
+| --- | --- |
+| `app/Info.plist` | **1.2** |
+| `Makefile` `VERSION ?=` | **1.6** |
+| `scripts/build.sh` 默认 | **1.7** |
+| `scripts/package.sh` 默认（读 Info.plist） | 1.2 |
+| 仓库根 `SelectTranslate-1.1.zip` + README:36 下载指引 | 1.1（11-22 的旧包） |
+
+`make release`（VERSION=1.6）与 `./scripts/build.sh`（1.7）产出不同版本号；`package.sh` 直接出 1.2。建议单一来源（读 Info.plist 或单一 VERSION 文件）。
+
+### F.（P2）文档与实现漂移
+
+- `SECURITY.md:72` 仍写 Key 存于 `com.maxion.selecttranslate.llm`（代码是 `.llm.v2`，同文件第 21 行才是对的）。
+- `main.swift:33` 提示"已清除 LLM API Key（含旧 service 的历史条目）"，但 `Keychain.clearAll` 只删 currentService（`Keychain.swift:104-108`），旧条目需 `--llm-purge-legacy`。
+- README:259 称"三套端到端用例已验证通过（TextEdit / Chrome / VS Code）"，但 Makefile 只有 `e2e`、`e2e-zh` 两个目标；`Tools/e2e-chrome.swift`、`e2e-vscode.swift`、`e2e-llm.swift` 无构建/运行入口。
+- `.gitignore` 忽略 `docs/`：11 张截图只在本地，README 未引用（引用的是 `images/`），可清理或调整。
+- README:206 说 `make test` = selftest + 两套 e2e，实际 Makefile 是 `security selftest e2e e2e-zh`。
+
+### G.（P3）细节与潜在隐患
+
+- `SelectionService.swift:104` `usedClipboard: useClipboardFallback && text != nil`：AX 已取到文字时也会被标成 `usedClipboard=true`；菜单路径传 `useClipboardFallback: true` 时即触发，会让 `OverlayController.poll` 的"剪贴板选区按钮常驻"分支误用于 AX 选区。
+- `Keychain.swift:74-76`：提供 `kSecAttrAccess` ACL 的分支不设置 `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`，文档宣称的"仅本机、解锁后可用"只在 `errSecParam` 回退路径成立（ACL 默认不同步 iCloud，风险低但文档应写准）。
+- 构建有若干 Swift 6 `Sendable` 警告（`OverlayController` 等 `@Sendable` 闭包捕获非 Sendable 单例），当前 `-swift-version 5` 可过，迁 Swift 6 会成片的错。
+- `OverlayController.swift:363-366` `resultPanel.orderFrontRegardless()` 连调两次，第二处在 `if !isVisible` 里，属冗余。
+- 菜单「运行诊断」对腾讯/MyMemory 真实发请求（`Hello, world.`）——诊断会联网，与"仅本地"开关无关（因为直接调 `Translator.shared.translate(preferred: kind)`，`providerOrder` 会因 `networkAllowed=false` 抛错，实际不会联网——这点是正确的；但会走 Apple fallback 逻辑，文案可能让人误解）。
+- 单实例检测用 `Bundle.main.bundleIdentifier` 匹配：用不同 bundle id 的副本仍可并存；可接受。
+- `NSScreen.screens.first!` 强解包（无屏场景理论崩溃）、`Log.configure` 的 `fileURL!`——实践中安全。
+- 轮询 0.7s 对前台 App 做 AX 查询，属于常规做法，但长期 CPU 唤醒可观察一下（未测）。
+
+## 6. 测试与可维护性评估
+
+- **优点**：安全自测 37 项断言覆盖协议、上限、切块、路由、钥匙串读写计数、日志权限；CLI 自检（`--selftest`/`--quality`/`--appletest`）可脱离 GUI；E2E 工具独立于 App，用 AX 驱动 TextEdit/Chrome/VS Code 做真实交互断言；CI 有静态检查（禁公网 http、禁 curl/osascript/NSTask、`Process()` 只允许 1 处）。
+- **不足**：
+  1. 失败不可见（A）：自测不返回非零退出码，CI 形同虚设；
+  2. 无脱离网络的纯逻辑单测入口（`--security-selftest` 已承担大部分，但缓存/路由交互没覆盖，D 类问题漏网）；
+  3. E2E 强依赖本机 GUI 与终端 AX 授权，无法在 CI 跑（CI 也只做了编译+安全自测）；
+  4. 文档/版本号多处手工同步，已出现漂移（E、F）。
+
+## 7. 建议行动顺序（Top 5）
+
+1. **修 `SelfTest.swift:270` 断言 + 让 `--security-selftest` 失败时 `exit(1)`**，并在 CI 里保留该步骤（同时 CI 对 ad-hoc 构建要么注入测试用证书根，要么跳过签名项而不是 FAIL）。
+2. **`install.sh`/`build.sh` 自动确保签名身份**（无 keychain 时自动跑 `setup-signing.sh`），或在受限模式提示里给一键修复；更新 README 第 66 行说明。
+3. **修 Apple 本地翻译长文**：整段一次（≤5000 字）或改用 `ProviderKind.joinParts`；补一条 >1200 字中译英的自测断言（可用 fake provider 或直接断言 joiner）。
+4. **缓存键纳入 `networkAllowed`（以及 LLM model/endpoint 版本号）**，仅本地模式跳过/失效非本地结果；补一条断言。
+5. **收敛版本号与文档**：单一 VERSION 来源；修 SECURITY.md:72、main.swift:33 文案；决定 e2e-chrome/vscode/llm 是否进 Makefile 或从 README 删除"已验证"表述；清理仓库根 1.1 zip 与未入库的 docs 截图。
+
+## 8. 复验命令备忘
+
+```bash
+./scripts/build.sh
+./dist/SelectTranslate.app/Contents/MacOS/SelectTranslate --security-selftest
+./dist/SelectTranslate.app/Contents/MacOS/SelectTranslate --appletest
+./dist/SelectTranslate.app/Contents/MacOS/SelectTranslate --permissions
+./dist/SelectTranslate.app/Contents/MacOS/SelectTranslate --quality <长文本文件>   # 需网络，本机腾讯/Google 可能超时
+git show 3a971bc --stat          # 核实 AppleTranslator 未改动
+```
+
+---
+
+## 9. 修复记录（2026-12-28，第一轮）
+
+按建议 Top 5 的前 4 项落地，并顺带修了阻塞它们的脚本 bug：
+
+| 编号 | 修复内容 | 文件 |
+| --- | --- | --- |
+| A | 修正写反的断言（`$0 != currentService`）；`runSecuritySelftest()` 返回失败数，`--security-selftest` 失败时 `exit(1)`；签名检查仅在写入预期证书根时强制比对，ad-hoc 构建报 SKIP（运行时仍会进受限模式） | `SelfTest.swift`、`main.swift` |
+| B | `build.sh` 在签名 keychain 不存在时自动运行 `setup-signing.sh`（`AUTO_SIGNING=0` 可关）；修复 `setup-signing.sh`/`regrant.sh` 里 bash 3.2 下 `$VAR` 紧跟全角字符被当成变量名导致的 `unbound variable`；CI 设 `AUTO_SIGNING=0` 保持 ad-hoc | `scripts/build.sh`、`scripts/setup-signing.sh`、`scripts/regrant.sh`、`.github/workflows/build.yml`、`README.md` |
+| C | Apple 本地翻译改为整段一次（入口已 clamp 5000 字），去掉 1200 字分段与空串拼接 | `AppleTranslator.swift` |
+| D | 缓存键纳入 `networkAllowed` 与 LLM 配置指纹（地址/模型/是否有 Key），新增两条自测断言 | `Translator.swift`、`SelfTest.swift` |
+| E | 版本号单一来源：`app/Info.plist` = 1.7，`Makefile` 与 `build.sh` 都从它读取 | `app/Info.plist`、`Makefile`、`scripts/build.sh` |
+| F | 修正 SECURITY.md 的 service 名与 `--llm-purge-legacy` 说明、`--llm-clear-key` 提示文案；README 签名说明补充自动生成/受限模式 | `SECURITY.md`、`main.swift`、`README.md` |
+
+实测验证据（全部真实运行）：
+
+- `./scripts/build.sh` → 成功；`--security-selftest` → **41 PASS / 0 FAIL / `== 全部通过 ==` / exit 0**。
+- 失败路径：ad-hoc 副本 + 伪造 `STExpectedCertRoot` → `FAIL bundle 签名符合预期`、`== 有 1 项失败 ==`、**exit 1**。
+- ad-hoc 副本无预期证书根 → `SKIP bundle 未写入预期证书根`、全部通过、exit 0。
+- 自动签名路径：`SIGNING_DIR=/tmp/st-sign-test SIGNING_KEY_PASS=… ./scripts/build.sh`（全新目录）→ 自动生成身份、写入证书根、签名并通过自测；测完已用真实身份重建恢复。
+- `AUTO_SIGNING=0` + 全新目录 → 明确走 ad-hoc 并提示，不生成任何文件。
+- Apple 长文：1491 字中译英 → `correct. This is the 49th`，粘连计数 0；5000 字中译英 → 单次调用 4.6s、26609 字，无粘连。
+- 无 Apple 翻译模块路径（模拟 CI SDK<26，`-DNO_APPLE_TRANSLATION` 手工 swiftc）→ 编译通过。
+- `make security` → 退出 0；`make help` 显示版本 1.7。
+
+尚未处理（留待后续，按第二轮决定单开）：Swift 6 `@MainActor`/Sendable 迁移、Keychain ACL 文档措辞、`--selftest` 退出码与超时治理。
+
+---
+
+## 10. 第二轮修复记录（2026-12-28，按 6 步计划）
+
+| 步骤 | 内容 | 结果 |
+| --- | --- | --- |
+| 1 | 提交/推送上一轮改动并看 CI | ⏸ 未执行：按规则不擅自 commit/push，待你把两轮改动一起提交并推送后观察 Actions「安全自检」「校验产物」两步 |
+| 2 | 本机 GUI 端到端回归（`make test`、Chrome/VS Code、截图翻译） | ⛔ 阻塞：`--permissions` 显示辅助功能/屏幕录制均未授权；实测 `make e2e` 输出 `frontmost=文本编辑`、`FAIL 找不到文本区域`（终端未授予辅助功能，e2e 工具无法读 AX）。需用户授权后重跑 |
+| 3 | 代码卫生小修 | ✅ `SelectionService.usedClipboard` 仅剪贴板兜底真正成功时才置 true；`OverlayController` 删重复 `orderFrontRegardless`；`screen(for:)` 改 `NSScreen?` + `fallbackScreenFrame` 去掉强解包；`Log.configure` 去 `fileURL!` |
+| 4 | E2E 入口补全 | ✅ `Makefile`：`tools` 编译 5 个工具，新增 `e2e-chrome` / `e2e-vscode` / `e2e-llm` / `mock-llm` 目标；新增 `Tools/mock-llm.py`（标准库 OpenAI 兼容假服务，127.0.0.1:18080）；修 `e2e-vscode.swift` 用法文案；README 命令表/Tools 清单/验证表述同步 |
+| 5 | 仓库卫生（方案 B） | ✅ 删除未入库 `docs/`（11 张截图）；分析报告迁至仓库根 `ANALYSIS.md`（待入库）；删根目录 `SelectTranslate-1.1.zip(.sha256)`；`.gitignore` 去掉 `docs/`；README 下载说明改指 Releases 最新版，签名措辞纠正为本地自签名 |
+| 6 | 收尾验证 | ✅ 见下 |
+
+实测验证据（本轮重新跑过）：
+
+- `./scripts/build.sh` → 0 error（24 条既有 Swift 6 Sendable 警告）；`--security-selftest` → **41 PASS / 0 FAIL / `== 全部通过 ==` / exit 0**；`make security` → exit 0。
+- `--appletest` → 两个方向语言包已装，81ms / 35ms 出结果。
+- `--quality` 1491 字中文 → Apple 输出 `correct. This is the 49th`，粘连计数 **0**。
+- `make tools` → exit 0，编译出 5 个工具（`e2e`、`e2e-zh`、`e2e-chrome`、`e2e-vscode`、`e2e-llm`）。
+- `python3 Tools/mock-llm.py` + curl 实测 → 返回 `[mock] Hello world`（choices[0].message.content 格式正确）。
+- `bash -n scripts/*.sh` → ok；`make help` 列出 4 个新目标；`make -n e2e-chrome/e2e-vscode/e2e-llm` 命令符合预期。
+- `make e2e`（真实尝试）→ `FAIL 找不到文本区域`，退出 2（环境未授权，非代码回归）。
+
+需要用户完成的剩余动作：
+
+1. 在本机「系统设置 → 隐私与安全性 → 辅助功能 / 屏幕录制」为终端与「划词翻译」授权后，运行 `make setup && make test`，再跑 `make e2e-chrome`、`make e2e-vscode`、`make e2e-llm` 并记录结果；
+2. 提交并推送（含 `ANALYSIS.md`、`Tools/mock-llm.py`），观察 GitHub Actions。

@@ -16,7 +16,7 @@ LOG="$HOME/Library/Logs/SelectTranslate.log"
 PROBE="$(dirname "$0")/../.tmp/regrant-probe"
 
 if [[ ! -x "$BIN" ]]; then
-  echo "找不到 $BIN，请先运行 scripts/install.sh" >&2
+  echo "找不到 ${BIN}，请先运行 scripts/install.sh" >&2
   exit 1
 fi
 

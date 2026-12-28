@@ -148,7 +148,8 @@ enum SelfTest {
 
     // MARK: - 安全自测（命令行）
 
-    static func runSecuritySelftest() {
+    @discardableResult
+    static func runSecuritySelftest() -> Int32 {
         print("== 划词翻译 · 安全自测 ==")
         // 日志检查写到临时目录，避免 ~/Library/Logs 在沙箱/受限环境下不可写。
         Log.configure(path: FileManager.default.temporaryDirectory
@@ -216,6 +217,17 @@ enum SelfTest {
               ProviderPlan.effectiveRoute(preferred: .auto, networkAllowed: true, llmReady: false).hasPrefix("自动")
               && ProviderPlan.effectiveRoute(preferred: .tencent, networkAllowed: true, llmReady: false) == "指定：腾讯翻译（联网）"
               && ProviderPlan.effectiveRoute(preferred: .tencent, networkAllowed: false, llmReady: false).contains("仅本地"))
+        // 缓存键必须把「仅本地/联网」和 LLM 配置算进去（否则切换后命中旧结果）
+        let onlineKey = Translator.cacheKey(preferred: .auto, direction: .enToZh, text: "hello",
+                                            networkAllowed: true, llmFingerprint: "host|m1|key")
+        let offlineKey = Translator.cacheKey(preferred: .auto, direction: .enToZh, text: "hello",
+                                             networkAllowed: false, llmFingerprint: "host|m1|key")
+        check("缓存键区分仅本地/联网", onlineKey != offlineKey)
+        let otherModelKey = Translator.cacheKey(preferred: .auto, direction: .enToZh, text: "hello",
+                                               networkAllowed: true, llmFingerprint: "host|m2|key")
+        let clearedKeyKey = Translator.cacheKey(preferred: .auto, direction: .enToZh, text: "hello",
+                                                networkAllowed: true, llmFingerprint: "host|m1|nokey")
+        check("缓存键区分 LLM 配置", onlineKey != otherModelKey && onlineKey != clearedKeyKey)
 
         // 7. LLM：地址策略 / 脱敏 / 提示词包裹 / 响应解析 / 钥匙串
         check("只放行 https 与本机 http",
@@ -267,7 +279,7 @@ enum SelfTest {
             var v2Left: KeychainRead = .failed(errSecSuccess)
             v2Left = Keychain.read(account: "cleanup-test")
             check("清除 Key 后当前条目消失（旧 service 不再读取）", v2Left == .notFound
-                  && Keychain.legacyServices.allSatisfy { !Keychain.currentService.contains($0) })
+                  && Keychain.legacyServices.allSatisfy { $0 != Keychain.currentService })
             Keychain.resetReadCountForTesting()
             let noFlagKey = LLMStore.hasSavedKey
             if !noFlagKey {
@@ -309,15 +321,19 @@ enum SelfTest {
         let autoOnly: [ProviderKind]? = try? offlineAuto.get()
         check("仅本地 + 自动 → 只用 Apple", autoOnly == [ProviderKind.apple])
 
-        // 8. 签名自检
+        // 8. 签名自检：只有写入了预期证书根的构建才做强制比对。
+        // ad-hoc / 未配置签名身份的构建（如 CI 的交叉编译验证）运行时本就进入受限模式，这里如实报 SKIP。
         print("  签名：\(SecurityCheck.signingSummary())")
-        if SecurityCheck.isBundled {
+        if SecurityCheck.isBundled, SecurityCheck.expectedCertRoot != nil {
             check("bundle 签名符合预期", SecurityCheck.integrity() == .signedByExpectedCert)
+        } else if SecurityCheck.isBundled {
+            print("  SKIP  bundle 未写入预期证书根（ad-hoc 构建），运行时将进入受限模式")
         } else {
             print("  SKIP  非 .app 运行，跳过签名校验")
         }
 
         print(failures == 0 ? "== 全部通过 ==" : "== 有 \(failures) 项失败 ==")
+        return failures == 0 ? 0 : 1
     }
 
     // MARK: - LLM 命令行

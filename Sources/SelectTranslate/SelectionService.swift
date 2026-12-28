@@ -55,6 +55,7 @@ final class SelectionService {
         var element = focused
         var text: String?
         var rangeValue: CFTypeRef?
+        var usedClipboard = false
 
         // 焦点元素可能不是真正承载文字的那个，向上找最多 4 层。
         for _ in 0..<4 {
@@ -84,7 +85,12 @@ final class SelectionService {
            parsed.length > 0,
            Date().timeIntervalSince(lastClipboardAttempt) > 0.7 {
             lastClipboardAttempt = Date()
-            text = copySelectionViaPasteboard()
+            // 只有真的从剪贴板兜底拿到文字时才算「剪贴板选区」；
+            // AX 直接拿到文字时 usedClipboard 必须保持 false。
+            if let copied = copySelectionViaPasteboard() {
+                text = copied
+                usedClipboard = true
+            }
         }
 
         guard var selected = text?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -101,7 +107,7 @@ final class SelectionService {
             pid: app.processIdentifier,
             appName: app.localizedName ?? "未知应用",
             bundleID: bundleID,
-            usedClipboard: useClipboardFallback && text != nil
+            usedClipboard: usedClipboard
         )
         return info
     }

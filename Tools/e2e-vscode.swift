@@ -137,7 +137,7 @@ enum VSCodeE2E {
     static func run() -> Int32 {
         let arguments = CommandLine.arguments
         guard arguments.count > 1 else {
-            print("用法：e2e-chrome <App 可执行文件路径>")
+            print("用法：e2e-vscode <App 可执行文件路径>")
             return 2
         }
         let appBinary = arguments[1]

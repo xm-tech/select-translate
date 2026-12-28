@@ -1,7 +1,6 @@
 .tmp/
 .build/
 dist/
-docs/
 .DS_Store
 SelectTranslate-*.zip
 SelectTranslate-*.zip.sha256

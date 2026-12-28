@@ -66,19 +66,15 @@ enum AppleTranslator {
         }
         let (source, target) = languages(for: resolved)
         let session = TranslationSession(installedSource: source, target: target)
-        let chunks = TextChunker.chunks(text, limit: 1200)
-        var parts: [String] = []
-        parts.reserveCapacity(chunks.count)
-        for chunk in chunks {
-            try Task.checkCancellation()
-            let response = try await session.translate(chunk)
-            let translated = response.targetText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !translated.isEmpty else {
-                throw ProviderError(message: "返回为空")
-            }
-            parts.append(translated)
+        // 整段一次翻译（入口 Translator 已把输入 clamp 到 Settings.maxCharacters = 5000 字）。
+        // 不再按 1200 字分段：分段会丢上下文，且中译英分段后用空串拼接会出现
+        // 「correct.This」这类单词粘连（见 README「翻译质量与选择」）。
+        try Task.checkCancellation()
+        let response = try await session.translate(text)
+        let translated = response.targetText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !translated.isEmpty else {
+            throw ProviderError(message: "返回为空")
         }
-        let joiner = text.contains("\n") ? "\n" : ""
-        return parts.joined(separator: joiner)
+        return translated
     }
 }
