@@ -325,3 +325,52 @@ git show 3a971bc --stat          # 核实 AppleTranslator 未改动
 5. **`--permissions` 在 tmux 里不等于 App 权限**：CLI 在 tmux 中运行被归属 tmux，恒报未授权；以 App 日志 `launched trusted=true` / 菜单「辅助功能权限：已授权」为准。
 6. **`make test` 的 `selftest` 依赖腾讯网络（已处理）**：`make test` 已改为 `security + offline-selftest + verify-integrity + e2e + e2e-zh`（不依赖腾讯网络）；需要在线链路自测时改用 `make test-online`（附 `selftest`）。
 7. **未自动化的真机项**：密码框（`AXSecureTextField`）的实际 UI 验收（代码与离线策略断言已覆盖）、Finder 拖选文件触发「非文本复制后还原」路径（本轮验证的是「原件为非文本」的还原路径）。
+
+---
+
+## 14. 后续任务修复记录（2026-12-29，macOS 27）
+
+### 14.1 macOS 27 regrant 自动化（`scripts/regrant27.sh`）
+
+- **探测结论（新面板「系统与 App 保护覆盖」）**：
+  - 窗口：`AXWindow title=系统与App保护覆盖`；列表是 `AXOutline`，每行 `AXRow→AXCell`，标题静态文本 `AXIdentifier=<App>_Title`、详情按钮 `<App>_Details`；底部有 `AXMenuButton id=plus title=添加` 与 `移除` 按钮。
+  - 列表为空时「添加」是 `AXButton desc=添加`（直接开文件框）；已有条目时是 `AXMenuButton`（菜单含「最近请求」/「选取App…」）。
+  - 文件选择框：`AXWindow id=open-panel`；`⌘⇧G` 打开 `AXSheet id=GoToWindow` 里的 `AXTextField id=PathTextField`（写 AXValue 后回车即可确认）；确认按钮 `AXButton id=OKButton` 标题「添加」。
+  - 范围弹窗按钮用 `AXDescription`：`覆盖系统保护` / `取消` / `选取App`。
+  - 复核页：5 个 `AXButton AXDescription="好，…"`（读完五项后 `允许系统与App保护覆盖` 变为 enabled），按下后无密码/Touch ID 弹窗，条目立即生效。
+- **实现（`scripts/regrant27.sh`，由 `regrant.sh` 在 macOS 27+ 时 `exec` 调用）**：
+  - 已授权（`launched trusted=true` 或 `accessibility granted`）→ 直接返回；
+  - 调用终端无辅助功能权限 → 打印手动步骤并打开面板（不自动点击）；
+  - 终端有辅助功能权限 → 受保护半自动：找「添加」(AXButton/AXMenuButton) → 文件框 ⌘⇧G 写路径 → `OKButton` → `覆盖系统保护` → 逐项 `好，…` → `允许系统与App保护覆盖` → 只杀指定路径进程并重启 App → 轮询日志最多 60s 等 `launched trusted=true` / `accessibility granted`；
+  - 已有同名条目但未授权 → 不删除/重加，退回手动提示；任何一步控件找不到即中止并回退手动引导；支持 `DRY_RUN=1` / `REGRANT_DUMP=1`。
+- **实测**：
+  - 非 AX 终端（tmux）：`REGRANT_LOG=/tmp/nonexistent.log DRY_RUN=1 ./scripts/regrant27.sh` → 直接打印手动步骤、exit 0（不打开 UI）。
+  - 已授权：`DRY_RUN=1 ./scripts/regrant.sh` → `✅ 已获得授权（launched trusted=true / accessibility granted）`，exit 0。
+  - 克隆 App（`.tmp/RegrantTest.app`，bundle id `com.maxion.selecttranslate.regranttest`，真实签名身份重签，`tccutil reset Accessibility ...` 清授权）：经 umbrella 运行 `regrant27.sh` → 自动完成全部 7 步（`ADD_FLOW_DONE`）→ 重启克隆 → `✅ 已重新授权`，克隆日志 `launched trusted=true`（约 23s）；测完 `tccutil reset` + 删克隆，面板条目消失；真实 App 授权未受影响。
+  - 注意：自动化依赖调用终端有辅助功能权限（普通终端/tmux 无权限时走手动引导）；本轮测试环境未出现密码/Touch ID 弹窗，其他环境若出现需用户确认（脚本会提示并轮询校验）。
+
+### 14.2 密码框真机 E2E（`e2e-securefield`）
+
+- `SelectionService.probeSelection` 命中 `AXSecureTextField` 时新增仅含元数据的日志 `skip secure field app=<bundleID>（内容不读取）`（2s 节流，避免轮询刷屏）。
+- 新增宿主 `Tools/SecureFieldHost.swift`（bundle id `com.maxion.e2e.securefieldhost`，**不在** `protectedBundleIDs` 中 → 验证的是 AXSecureTextField 判定而非黑名单）：窗口含普通文本框 + `NSSecureTextField`。
+- 新增驱动 `Tools/e2e-securefield.swift`：剪贴板哨兵 `CLIP-SENTINEL-SECUREFIELD` → 安全框拖选 → 断言无「译」按钮/卡片、剪贴板不变、日志有 `skip secure field` 且无 `clipboard fallback copied`；再用普通文本框拖选作对照 → 出现按钮并成功翻译。
+- **实测（经 umbrella，`make tools` 编译宿主与驱动）**：
+  - `安全框=539,520 482×28` / `普通框=539,450 482×28`；5 项安全断言 + 2 项对照断言全过（`== 安全输入框全部通过 ==`，exit 0）；日志 `skip secure field app=com.maxion.e2e.securefieldhost（内容不读取）`（节流后约 3 条），对照 `translate ok provider=Apple 本地翻译 … translate shown`。
+
+### 14.3 非文本复制后还原真机 E2E（`e2e-nontext`）
+
+- 新增宿主 `Tools/NonTextCopyHost.swift`（bundle id `com.maxion.e2e.nontexthost`）：自绘 `NSView` 通过 AX 暴露 `AXSelectedTextRange`（5）但不暴露 `AXSelectedText`，`performKeyEquivalent`/`keyDown` 捕获 ⌘C 并写入 TIFF（无 `.string`）→ 精确复现「⌘C 兜底复制到非文本」。
+- 新增驱动 `Tools/e2e-nontext.swift`：剪贴板哨兵 `CLIP-SENTINEL-NONTEXT` → 在宿主视图拖选松手（触发 mouseUp 兜底）→ 断言日志出现 `clipboard fallback restored after non-text copy`、无 `changed by another app`、剪贴板还原为哨兵文本、无按钮/卡片。
+- **实测（经 umbrella）**：全部通过（`== 非文本复制还原全部通过 ==`，exit 0），app 日志：`clipboard fallback restored after non-text copy`。
+- 未自动化：Finder 拖选文件触发同一路径（依赖 Finder 是否通过 AX 暴露文件名；本轮用确定性宿主覆盖同一代码路径，Finder 场景保留为手动检查）。
+
+### 14.4 `e2e-chrome` / `e2e-vscode` 兜底路径断言
+
+- `e2e-chrome`：按钮出现后读取 app.log，打印实际路径（`⌘C 剪贴板兜底` 或 `AX 直接取字（未走 ⌘C 兜底）`）；支持 `E2E_REQUIRE_FALLBACK=1` 强制要求走兜底。实测本机 Chrome 走 **AX 直接取字**，用例仍全部通过。
+- `e2e-vscode`：新增硬断言 `clipboard fallback copied chars=` 且 `clipboard=true`，保证 ⌘C 兜底链路有确定的真机覆盖。实测 `选区读取路径：⌘C 剪贴板兜底（fallbackReady=true）`，全部通过。
+
+### 14.5 本轮回归
+
+- `make tools` → exit 0（新增 SecureFieldHost / NonTextCopyHost 及两个驱动）；`./scripts/build.sh` → exit 0，24 warnings 未增。
+- 真实 App 重新 `install.sh` 安装后日志 `launched trusted=true`；`provider` 已恢复 `llm`。
+- e2e-securefield / e2e-nontext / e2e-chrome / e2e-vscode 均经 umbrella 真机通过；`e2e-securefield` 对应用例中安全字段期间无任何按钮/卡片/剪贴板变化。

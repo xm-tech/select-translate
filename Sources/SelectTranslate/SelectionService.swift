@@ -54,6 +54,7 @@ final class SelectionService {
 
     private var cachedApp: (pid: pid_t, element: AXUIElement)?
     private var lastClipboardAttempt = Date.distantPast
+    private var lastSecureFieldLogAt = Date.distantPast
     /// 轮询在后台队列、菜单/诊断在主线程：用锁串行化共享状态（AX 缓存/剪贴板节流）。
     private let stateLock = NSLock()
 
@@ -145,7 +146,14 @@ final class SelectionService {
         }
 
         // 安全输入字段（密码框）一律不读、不兜底。
-        if sawSecureField { return .secureField }
+        if sawSecureField {
+            // 轮询会反复命中安全字段：节流记录（2s 一次），只记元数据，不读取内容。
+            if Date().timeIntervalSince(lastSecureFieldLogAt) > 2 {
+                lastSecureFieldLogAt = Date()
+                Log.info("skip secure field app=\(bundleID ?? "?")（内容不读取）")
+            }
+            return .secureField
+        }
 
         let hasRange = rangeValue.flatMap { cfRange($0) }.map { $0.length > 0 } ?? false
         let allowFallback = ClipboardFallbackPolicy.allowsFallback(

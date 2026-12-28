@@ -203,7 +203,7 @@ make test       # 安全 + 离线 + 完整性 + 翻译链路 + 中英两套端�
 | --- | --- |
 | `make setup` | `install` + `regrant`，一条命令完成更新（稳定签名下 regrant 通常无事可做） |
 | `make build` / `make install` | 只编译 / 编译并安装启动 |
-| `make regrant` | 重新授予辅助功能权限（macOS 27+ 改为打开「系统与 App 保护覆盖」面板并给出引导） |
+| `make regrant` | 重新授予辅助功能权限（macOS 27+ 受保护半自动：终端有辅助功能权限时自动完成添加/允许，否则给手动引导） |
 | `make run` / `make stop` / `make logs` | 启动 / 退出 / 看日志 |
 | `make doctor` | 环境与授权自检（含 `--permissions` 输出） |
 | `make security` | 安全自检（HTTPS/上限/日志/仅本地/签名） |
@@ -214,7 +214,9 @@ make test       # 安全 + 离线 + 完整性 + 翻译链路 + 中英两套端�
 | `make axtest` | 打印当前前台 App 的选区信息（排查读不到选区） |
 | `make snapshot` | 渲染结果卡片截图到 `.tmp/snap` |
 | `make e2e` / `make e2e-zh` | TextEdit 英文 / 中文端到端用例（默认透传 `--no-close-docs`，`E2E_ARGS=` 可改） |
-| `make e2e-chrome` / `make e2e-vscode` | Chrome / VS Code 拖选端到端（需对应 App 已安装） |
+| `make e2e-chrome` / `make e2e-vscode` | Chrome / VS Code 拖选端到端（需对应 App 已安装）；VS Code 硬断言 ⌘C 兜底，Chrome 记录实际路径（`E2E_REQUIRE_FALLBACK=1` 强制兜底） |
+| `make e2e-securefield` | 密码框（AXSecureTextField）不弹按钮/不碰剪贴板 + 普通文本框对照（宿主见 `Tools/SecureFieldHost.swift`） |
+| `make e2e-nontext` | ⌘C 兜底复制到非文本（如 Finder 文件/图片）后还原原剪贴板（宿主见 `Tools/NonTextCopyHost.swift`） |
 | `make e2e-llm` | LLM 设置窗口端到端（自带 mock LLM `127.0.0.1:18080`，需先 `make install`；**已有真实 Key 时默认拒绝**，需 `E2E_ALLOW_KEY_OVERWRITE=1`，结束自动备份/恢复 Key 与配置） |
 | `make mock-llm` | 单独启动本地假 LLM（供手动联调） |
 | `--llmtest 文件` | 用已配置的 LLM 翻一段文本（命令行对比） |
@@ -270,16 +272,20 @@ Sources/SelectTranslate/
 Tools/                   端到端验证用的独立小程序（不属于 App）
   e2e.swift              TextEdit：精确选区 → 按钮位置 → 点译 → ✕ / 复制 / 点别处关闭
   e2e-zh.swift           TextEdit：中文选区 → 中译英方向识别 → 复制英文
-  e2e-chrome.swift       Chrome：拖选 → ⌘C 兜底 → 按钮 → 翻译 → 关闭
-  e2e-vscode.swift       VS Code：同上（Electron 场景）
+  e2e-chrome.swift       Chrome：拖选 → 按钮 → 翻译 → 关闭（记录实际走 AX 还是 ⌘C 兜底）
+  e2e-vscode.swift       VS Code：同上，硬断言走 ⌘C 剪贴板兜底
   e2e-llm.swift          驱动「LLM 翻译设置」窗：填地址/模型/Key → 保存 → 测试连接（自动备份/恢复用户 Key 与配置）
+  e2e-securefield.swift  密码框（AXSecureTextField）不弹按钮/不碰剪贴板 + 普通文本框对照
+  SecureFieldHost.swift  e2e-securefield 宿主（com.maxion.e2e.securefieldhost，非黑名单 App）
+  e2e-nontext.swift      ⌘C 兜底复制到非文本后还原原剪贴板
+  NonTextCopyHost.swift  e2e-nontext 宿主（AX 有选区范围但无选中文字，⌘C 写 TIFF 非文本）
   mock-llm.py            e2e-llm 用的本地假 LLM（OpenAI 兼容，仅监听 127.0.0.1:18080）
   axtree.swift           打印任意 App 的辅助功能树摘要（排查选区读不到的问题）
   chrometest.swift       在 Chrome 里合成 ⌘A 后读选区，验证 AX 能力
   apple-download-probe.swift / appletranslate-test.swift   Apple 翻译探针（排查用）
 ```
 
-端到端用例：`e2e` / `e2e-zh`（TextEdit 中英两套）、`e2e-chrome` / `e2e-vscode`（⌘C 兜底链路）、`e2e-llm`（LLM 设置窗），
+端到端用例：`e2e` / `e2e-zh`（TextEdit 中英两套）、`e2e-chrome` / `e2e-vscode`（浏览器/Electron；VS Code 走 ⌘C 兜底，Chrome 记录 AX 或兜底路径）、`e2e-llm`（LLM 设置窗）、`e2e-securefield`（密码框跳过 + 对照）、`e2e-nontext`（非文本复制后还原剪贴板），
 断言覆盖：按钮出现在选区下方、结果卡片出现、译文写入日志、✕ 关闭、复制到剪贴板、点别处关闭。
 它们需要本机图形界面，且运行终端必须有「辅助功能」授权（详见下方注意事项）。
 

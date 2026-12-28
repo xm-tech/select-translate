@@ -223,7 +223,7 @@ enum ChromeE2E {
 
         // 4. 按钮应该出现在松开位置附近
         guard let buttonPanel = waitForPanel(ofPID: pid, timeout: 6, matching: { $0.width < 120 && $0.height < 90 }) else {
-            print("FAIL 按钮浮层没有出现（⌘C 兜底没读到选区）")
+            print("FAIL 按钮浮层没有出现（AX 与 ⌘C 兜底都没读到选区）")
             if let content = try? String(contentsOfFile: logPath, encoding: .utf8) {
                 print("--- app.log ---\n\(content.suffix(1200))")
             }
@@ -233,6 +233,19 @@ enum ChromeE2E {
         print("按钮浮层=\(Int(buttonPanel.minX)),\(Int(buttonPanel.minY)) \(Int(buttonPanel.width))×\(Int(buttonPanel.height))")
         check(abs(buttonPanel.midX - end.x) < 80, "按钮在松开位置水平附近（拖动终点 x=\(Int(end.x))）")
         check(buttonPanel.maxY <= end.y + 4, "按钮在松开位置下方")
+
+        // 记录本次实际命中路径：Chrome 版本不同可能走 AX 直接取字，也可能走 ⌘C 兜底
+        var chromeLog = ""
+        for _ in 0..<10 {
+            chromeLog = (try? String(contentsOfFile: logPath, encoding: .utf8)) ?? ""
+            if chromeLog.contains("clipboard fallback copied chars=") || chromeLog.contains("clipboard=false") { break }
+            usleep(150_000)
+        }
+        let usedFallback = chromeLog.contains("clipboard fallback copied chars=")
+        print("选区读取路径：\(usedFallback ? "⌘C 剪贴板兜底" : "AX 直接取字（未走 ⌘C 兜底）")")
+        if ProcessInfo.processInfo.environment["E2E_REQUIRE_FALLBACK"] == "1" {
+            check(usedFallback, "选区经 ⌘C 兜底获得（E2E_REQUIRE_FALLBACK=1）")
+        }
         capture("1-button.png", appKitCenter: CGPoint(x: buttonPanel.midX, y: buttonPanel.midY))
 
         // 5. 点按钮 → 结果卡片

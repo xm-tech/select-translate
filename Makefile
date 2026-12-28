@@ -19,7 +19,7 @@ export VERSION TARGET_ARCH
 
 .DEFAULT_GOAL := help
 .PHONY: help build install regrant setup run stop logs doctor \
-        selftest appletest axtest snapshot icon tools e2e e2e-zh e2e-chrome e2e-vscode e2e-llm mock-llm \
+        selftest appletest axtest snapshot icon tools e2e e2e-zh e2e-chrome e2e-vscode e2e-llm e2e-securefield e2e-nontext mock-llm \
         security offline-selftest verify-integrity test test-online clean release
 
 help: ## 显示可用命令
@@ -81,6 +81,14 @@ tools: ## 编译端到端测试工具
 	swiftc $(SWIFT_FLAGS) Tools/e2e-chrome.swift -o .tmp/e2e-chrome
 	swiftc $(SWIFT_FLAGS) Tools/e2e-vscode.swift -o .tmp/e2e-vscode
 	swiftc $(SWIFT_FLAGS) Tools/e2e-llm.swift -o .tmp/e2e-llm
+	mkdir -p .tmp/E2ESecureFieldHost.app/Contents/MacOS
+	swiftc $(SWIFT_FLAGS) Tools/SecureFieldHost.swift -o .tmp/E2ESecureFieldHost.app/Contents/MacOS/SecureFieldHost
+	cp Tools/SecureFieldHost-Info.plist .tmp/E2ESecureFieldHost.app/Contents/Info.plist
+	swiftc $(SWIFT_FLAGS) Tools/e2e-securefield.swift -o .tmp/e2e-securefield
+	mkdir -p .tmp/E2ENonTextCopyHost.app/Contents/MacOS
+	swiftc $(SWIFT_FLAGS) Tools/NonTextCopyHost.swift -o .tmp/E2ENonTextCopyHost.app/Contents/MacOS/NonTextCopyHost
+	cp Tools/NonTextCopyHost-Info.plist .tmp/E2ENonTextCopyHost.app/Contents/Info.plist
+	swiftc $(SWIFT_FLAGS) Tools/e2e-nontext.swift -o .tmp/e2e-nontext
 
 e2e: build tools ## 英文划词端到端（TextEdit：选区、按钮、卡片、✕、复制、点别处）
 	@$(MAKE) stop
@@ -92,12 +100,12 @@ e2e-zh: build tools ## 中文划词端到端（中译英方向识别 + 复制英
 	rm -rf .tmp/e2e-zh-out
 	./.tmp/e2e-zh "$(DIST_BIN)" $(E2E_ARGS)
 
-e2e-chrome: build tools ## Chrome 划词端到端（拖选 → ⌘C 兜底 → 按钮 → 翻译 → 关闭）
+e2e-chrome: build tools ## Chrome 划词端到端（拖选 → 按钮 → 翻译 → 关闭；AX 或 ⌘C 兜底均可，E2E_REQUIRE_FALLBACK=1 强制兜底）
 	@$(MAKE) stop
 	rm -rf .tmp/e2e-chrome-out
 	./.tmp/e2e-chrome "$(DIST_BIN)"
 
-e2e-vscode: build tools ## VS Code 划词端到端（Electron ⌘C 兜底链路）
+e2e-vscode: build tools ## VS Code 划词端到端（硬断言 Electron ⌘C 剪贴板兜底链路）
 	@$(MAKE) stop
 	rm -rf .tmp/e2e-vscode-out
 	./.tmp/e2e-vscode "$(DIST_BIN)"
@@ -115,6 +123,16 @@ e2e-llm: build tools ## LLM 设置窗端到端（本地 mock LLM；已有真实 
 		kill "$$(cat .tmp/mock-llm.pid 2>/dev/null)" 2>/dev/null || true; \
 		rm -f .tmp/mock-llm.pid; \
 		exit $$rc
+
+e2e-securefield: build tools ## 密码框（AXSecureTextField）不弹按钮/不碰剪贴板 + 普通文本框对照
+	@$(MAKE) stop
+	rm -rf .tmp/e2e-securefield-out
+	./.tmp/e2e-securefield "$(DIST_BIN)"
+
+e2e-nontext: build tools ## 复制到非文本（如 Finder 文件/图片）后还原原剪贴板
+	@$(MAKE) stop
+	rm -rf .tmp/e2e-nontext-out
+	./.tmp/e2e-nontext "$(DIST_BIN)"
 
 mock-llm: ## 启动本地假 LLM（127.0.0.1:18080，供 e2e-llm / 手动测试，Ctrl+C 退出）
 	python3 Tools/mock-llm.py

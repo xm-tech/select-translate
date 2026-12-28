@@ -230,6 +230,21 @@ enum VSCodeE2E {
         print("按钮浮层=\(Int(buttonPanel.minX)),\(Int(buttonPanel.minY)) \(Int(buttonPanel.width))×\(Int(buttonPanel.height))")
         check(abs(buttonPanel.midX - end.x) < 80, "按钮在松开位置水平附近（拖动终点 x=\(Int(end.x))）")
         check(buttonPanel.maxY <= end.y + 4, "按钮在松开位置下方")
+
+        // VS Code（Electron）在实测中会走 ⌘C 剪贴板兜底：这里硬断言，保证兜底链路有确定覆盖
+        var vscodeLog = ""
+        var fallbackReady = false
+        for _ in 0..<10 {
+            vscodeLog = (try? String(contentsOfFile: logPath, encoding: .utf8)) ?? ""
+            if vscodeLog.contains("clipboard fallback copied chars=") && vscodeLog.contains("clipboard=true") {
+                fallbackReady = true
+                break
+            }
+            usleep(150_000)
+        }
+        print("选区读取路径：⌘C 剪贴板兜底（fallbackReady=\(fallbackReady)）")
+        check(vscodeLog.contains("clipboard fallback copied chars="), "选区经 ⌘C 剪贴板兜底获得")
+        check(vscodeLog.contains("clipboard=true"), "App 日志标记 clipboard=true")
         capture("1-button.png", appKitCenter: CGPoint(x: buttonPanel.midX, y: buttonPanel.midY))
 
         // 5. 点按钮 → 结果卡片
