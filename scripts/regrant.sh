@@ -22,6 +22,27 @@ fi
 
 mkdir -p "$(dirname "$PROBE")"
 
+# macOS 27+：旧「辅助功能」面板改名为「系统与 App 保护覆盖」，现有 UI 自动化不兼容。
+# 不要在新面板上删除/重新添加条目（会丢掉已授予的授权），改为手动引导。
+OS_MAJOR="$(sw_vers -productVersion | cut -d. -f1)"
+if [[ "${OS_MAJOR:-0}" -ge 27 ]]; then
+  if [[ -f "$LOG" ]] && grep 'launched' "$LOG" | tail -1 | grep -q "trusted=true"; then
+    echo "✅ 划词翻译已获得授权（launched trusted=true），无需重新授权。"
+    exit 0
+  fi
+  echo "==> macOS ${OS_MAJOR} 使用「系统与 App 保护覆盖」面板，无法用旧版自动点击授权。"
+  echo "    请手动操作："
+  echo "    1) 系统设置 → 隐私与安全性 → 系统与 App 保护覆盖"
+  echo "    2) 点列表左下角 + → 「最近请求」选「划词翻译」（或「选取App…」选 ${APP}）"
+  echo "    3) 点「覆盖系统保护」→ 逐项点「好」→「允许系统与 App 保护覆盖」"
+  echo "       （控制范围选「控制整台 Mac 和所有 App」，时机选「始终」）"
+  echo "    ⚠️ 不要在新面板上运行旧版移除/重加逻辑，以免丢失已有授权。"
+  if [[ "${DRY_RUN:-0}" != "1" ]]; then
+    open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+  fi
+  exit 0
+fi
+
 # 小工具：定位 / 点击 System Settings 里的开关
 cat > "${PROBE}.swift" <<'SWIFT'
 import AppKit

@@ -20,7 +20,7 @@ export VERSION TARGET_ARCH
 .DEFAULT_GOAL := help
 .PHONY: help build install regrant setup run stop logs doctor \
         selftest appletest axtest snapshot icon tools e2e e2e-zh e2e-chrome e2e-vscode e2e-llm mock-llm \
-        security offline-selftest verify-integrity test clean release
+        security offline-selftest verify-integrity test test-online clean release
 
 help: ## 显示可用命令
 	@echo ""
@@ -35,7 +35,7 @@ build: ## 编译到 dist/SelectTranslate.app
 install: ## 构建 + 安装到 ~/Applications 并启动
 	./scripts/install.sh
 
-regrant: ## 修复辅助功能授权（每次重新构建后都要跑）
+regrant: ## 重新授予辅助功能权限（macOS 27+ 改为打开面板手动引导）
 	./scripts/regrant.sh
 
 setup: install regrant ## 一步到位：构建 + 安装 + 重新授权（推荐）
@@ -128,7 +128,9 @@ offline-selftest: build ## 离线自测（纯函数，不依赖网络/钥匙串/
 verify-integrity: build ## 签名自检回归：篡改副本必须被拒绝
 	./scripts/verify-integrity.sh
 
-test: security offline-selftest verify-integrity selftest e2e e2e-zh ## 全部自测：安全 + 离线 + 完整性 + 翻译链路 + E2E
+test: security offline-selftest verify-integrity e2e e2e-zh ## 全部离线门禁 + 中英两套 E2E（不依赖腾讯网络）
+
+test-online: test selftest ## 额外的在线链路自测（腾讯/MyMemory/Google，需要网络）
 
 clean: ## 清理构建产物与临时文件
 	rm -rf .tmp dist .build
