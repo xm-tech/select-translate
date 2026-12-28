@@ -285,3 +285,43 @@ git show 3a971bc --stat          # 核实 AppleTranslator 未改动
 2. 用真实身份重建并安装（`make setup`）后确认日志 `launched trusted=true`（TCC 授权不回退）。
 3. 评审/修复改动尚未 commit/push；确认后按 Conventional Commits 提交并观察 GitHub Actions。
 
+
+---
+
+## 13. 真机 E2E 验收记录（2026-12-29，macOS 27.3，已授权后）
+
+> 授权状态：辅助功能（macOS 27 的「系统与 App 保护覆盖」）+ 屏幕录制已授予「划词翻译」；
+> 本 shell 在 tmux 里（TCC 不信任 tmux 子进程），因此 E2E 驱动通过
+> `.tmp/E2EUmbrella.app`（同签名身份 `com.maxion.selecttranslate` + `launchctl submit`）
+> 继承 App 的 TCC 信任运行（`ax=true screen=true`）。注意：`launchctl submit` 在本机默认
+> `KeepAlive`，umbrella 写完 `.exit` 后必须挂住，由外部 `launchctl remove` 回收，否则会反复重跑。
+
+### 13.1 结果总表
+
+| 用例 | 结果 | 关键证据 |
+| --- | --- | --- |
+| `e2e-zh`（TextEdit 中文） | ✅ 全部通过 | 按钮居中/紧贴选区、卡片 444×228、方向 zhToEn、✕ 关闭、复制 306 字=日志字数、点别处关闭 |
+| `e2e`（TextEdit 英文） | ✅ 全部通过 | 选区→按钮→卡片→✕→第二次按钮→复制 35 字=日志字数→点别处关闭 |
+| `e2e-chrome` | ✅ 全部通过 | 结果卡片 444×184、日志译文 22 字、点别处关闭。注：本次 Chrome 经 AX 直接返回了选中文字（`clipboard=false`），未实际走 ⌘C 兜底 |
+| `e2e-vscode` | ✅ 全部通过 | `clipboard fallback copied chars=71` → `show button rect=nil clipboard=true` → 译文 25 字 → 关闭 |
+| `e2e-llm` | ✅ 全部通过（工具已修复） | 文本框=2 安全框=1；回读 `endpoint=http://127.0.0.1:18080/v1 model=test-model`；测试成功 11ms：`[mock] Hello, world.`；Key 备份/恢复 OK，配置恢复 |
+| `make -k test` | ⚠️ 部分（网络） | security 42 PASS、offline 40 PASS、verify-integrity PASS、e2e/e2e-zh PASS；`--selftest` 失败 5 项全为腾讯接口超时，MyMemory/Google 8 次翻译均 OK |
+| 截图翻译 · Esc 取消 | ✅ | 日志 `22:07:13.240 region capture begin screens=3` → `22:07:14.588 region capture end rect=nil` |
+| 截图翻译 · 失败重试 | ✅ | 框选空白区域 → `screenshot translate error=这块区域里没识别到文字` → 点重试 → 再次 `screenshot translate start` → 同样 OCR 错误（不再报「没有可翻译的文本」） |
+| 截图翻译 · 正常流 | ✅ | 用户实测两次：`screenshot translate start` → `translate ok provider=LLM 翻译` → `screenshot translate shown`（`source=8 chars=3`） |
+| 菜单「翻译当前选中的内容」 | ✅ | 日志 `translate start chars=39 direction=enToZh app=com.apple.TextEdit` → `translate ok provider=Apple 本地翻译` → `translate shown`（说明读取的是 TextEdit 而不是自己） |
+| 运行诊断（仅本地） | ✅ | 弹窗文本：`前台 App：文本编辑 (com.apple.TextEdit)`、`当前选区：39 字符（文本编辑）`、`腾讯/MyMemory/Google/LLM：已禁用（仅本地模式）`、权限已授权、日志 0600、签名正常 |
+| 剪贴板 · >4MB | ✅ | 5,000,000 字符剪贴板在 VS Code 拖选后仍为 5,000,000 字符；日志 `pasteboard too large to back up, skip clipboard fallback` |
+| 剪贴板 · 非文本原件 | ✅ | 剪贴板为 file-url（sample.html）→ VS Code 拖选触发兜底（`clipboard fallback copied chars=63`）→ 还原后仍为 file-url 且无文本残留 |
+| `--llm-selftest`（真机钥匙串） | ✅ | `keychain set/read/delete OK`、`host=http://127.0.0.1`、`translate 50ms -> OK(LLM 翻译) [mock] Hello, world.`；mock 日志有 POST；备份/恢复 Key `backup=OK / restore=OK` |
+| `install.sh` 重建+安装后 TCC | ✅ | 重建安装 1.8 并启动：日志 `launched trusted=true`（辅助功能授权未回退） |
+
+### 13.2 本轮真机验收发现（已处理 / 待跟进）
+
+1. **`e2e-llm` 工具修复**（已提交）：macOS 27 上 `NSSecureTextField` 的 AX role 是 `AXTextField`、靠 subrole 区分；`fill` 改用 AXValue 直接写入（键盘 ⌘A 事件在 accessory App 上不生效）；新增断言：字段回读必须是回环 mock 地址、测试结果必须包含 `[mock]`（防止误用真实 LLM 配置）。
+2. **钥匙串 ACL 与重建**：重建二进制后首次读取旧 Keychain 条目会弹一次 SecurityAgent（`ACL partition mismatch: client cdhash ...`），提示会抢焦点并触发 `applicationActivated → dismissAll` 把当前卡片关掉。属既有行为；点「始终允许」即可。E2E 为避免干扰，测试期间临时把 `provider` 切到 `apple`（测完已恢复 `llm`）。
+3. **`e2e-chrome` 覆盖力变化**：Chrome 现在通过 AX 直接暴露选中文字，不再走 ⌘C 兜底；兜底链路由 `e2e-vscode`（仍 `clipboard=true`）覆盖。建议后续给 e2e-chrome 补一条“fallback 是否触发”的显式断言，或改文案。
+4. **`regrant.sh` 对 macOS 27 已过时**：它按旧「辅助功能」面板的 `SelectTranslate_Toggle` 做自动化；在 macOS 27「系统与 App 保护覆盖」面板上会删除已有条目且无法自动加回。**本轮未运行 `make setup`**（会调用 regrant），只跑了 `install.sh` 并确认 TCC 不回退；README 已加警告。后续需按新面板重写 regrant 或改成纯手动引导。
+5. **`--permissions` 在 tmux 里不等于 App 权限**：CLI 在 tmux 中运行被归属 tmux，恒报未授权；以 App 日志 `launched trusted=true` / 菜单「辅助功能权限：已授权」为准。
+6. **`make test` 的 `selftest` 依赖腾讯网络**：本机腾讯接口超时导致 `make test` 退出非 0；其余步骤全部通过。若希望 `make test` 成为本机绿灯门禁，需要把 `selftest` 的腾讯失败改为可选或拆出独立目标。
+7. **未自动化的真机项**：密码框（`AXSecureTextField`）的实际 UI 验收（代码与离线策略断言已覆盖）、Finder 拖选文件触发「非文本复制后还原」路径（本轮验证的是「原件为非文本」的还原路径）。
