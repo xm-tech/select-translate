@@ -321,7 +321,7 @@ git show 3a971bc --stat          # 核实 AppleTranslator 未改动
 1. **`e2e-llm` 工具修复**（已提交）：macOS 27 上 `NSSecureTextField` 的 AX role 是 `AXTextField`、靠 subrole 区分；`fill` 改用 AXValue 直接写入（键盘 ⌘A 事件在 accessory App 上不生效）；新增断言：字段回读必须是回环 mock 地址、测试结果必须包含 `[mock]`（防止误用真实 LLM 配置）。
 2. **钥匙串 ACL 与重建**：重建二进制后首次读取旧 Keychain 条目会弹一次 SecurityAgent（`ACL partition mismatch: client cdhash ...`），提示会抢焦点并触发 `applicationActivated → dismissAll` 把当前卡片关掉。属既有行为；点「始终允许」即可。E2E 为避免干扰，测试期间临时把 `provider` 切到 `apple`（测完已恢复 `llm`）。
 3. **`e2e-chrome` 覆盖力变化**：Chrome 现在通过 AX 直接暴露选中文字，不再走 ⌘C 兜底；兜底链路由 `e2e-vscode`（仍 `clipboard=true`）覆盖。建议后续给 e2e-chrome 补一条“fallback 是否触发”的显式断言，或改文案。
-4. **`regrant.sh` 对 macOS 27 已过时**：它按旧「辅助功能」面板的 `SelectTranslate_Toggle` 做自动化；在 macOS 27「系统与 App 保护覆盖」面板上会删除已有条目且无法自动加回。**本轮未运行 `make setup`**（会调用 regrant），只跑了 `install.sh` 并确认 TCC 不回退；README 已加警告。后续需按新面板重写 regrant 或改成纯手动引导。
+4. **`regrant.sh` 对 macOS 27 已适配（2026-12-29 后续修复）**：脚本开头判断系统主版本 ≥ 27 时不再尝试旧面板自动点击/删除条目，改为检查日志是否已授权（已授权直接返回）或打开「系统与 App 保护覆盖」面板并打印手动步骤；旧版 macOS 仍走原逻辑。**本轮未运行 `make setup`**，只跑了 `install.sh` 并确认 TCC 不回退；README 已同步。
 5. **`--permissions` 在 tmux 里不等于 App 权限**：CLI 在 tmux 中运行被归属 tmux，恒报未授权；以 App 日志 `launched trusted=true` / 菜单「辅助功能权限：已授权」为准。
-6. **`make test` 的 `selftest` 依赖腾讯网络**：本机腾讯接口超时导致 `make test` 退出非 0；其余步骤全部通过。若希望 `make test` 成为本机绿灯门禁，需要把 `selftest` 的腾讯失败改为可选或拆出独立目标。
+6. **`make test` 的 `selftest` 依赖腾讯网络（已处理）**：`make test` 已改为 `security + offline-selftest + verify-integrity + e2e + e2e-zh`（不依赖腾讯网络）；需要在线链路自测时改用 `make test-online`（附 `selftest`）。
 7. **未自动化的真机项**：密码框（`AXSecureTextField`）的实际 UI 验收（代码与离线策略断言已覆盖）、Finder 拖选文件触发「非文本复制后还原」路径（本轮验证的是「原件为非文本」的还原路径）。

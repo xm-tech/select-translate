@@ -203,7 +203,7 @@ make test       # 安全 + 离线 + 完整性 + 翻译链路 + 中英两套端�
 | --- | --- |
 | `make setup` | `install` + `regrant`，一条命令完成更新（稳定签名下 regrant 通常无事可做） |
 | `make build` / `make install` | 只编译 / 编译并安装启动 |
-| `make regrant` | 重新授予辅助功能权限（重签名后必跑） |
+| `make regrant` | 重新授予辅助功能权限（macOS 27+ 改为打开「系统与 App 保护覆盖」面板并给出引导） |
 | `make run` / `make stop` / `make logs` | 启动 / 退出 / 看日志 |
 | `make doctor` | 环境与授权自检（含 `--permissions` 输出） |
 | `make security` | 安全自检（HTTPS/上限/日志/仅本地/签名） |
@@ -219,7 +219,8 @@ make test       # 安全 + 离线 + 完整性 + 翻译链路 + 中英两套端�
 | `make mock-llm` | 单独启动本地假 LLM（供手动联调） |
 | `--llmtest 文件` | 用已配置的 LLM 翻一段文本（命令行对比） |
 | `--llm-selftest 输出文件` | App 内验证钥匙串读写 + 用**假 Key** 向本地 mock LLM 发请求（需先 `make mock-llm`），结束后恢复配置 |
-| `make test` | `security` + `offline-selftest` + `verify-integrity` + `selftest` + 两套 TextEdit `e2e` |
+| `make test` | `security` + `offline-selftest` + `verify-integrity` + 两套 TextEdit `e2e`（不依赖腾讯网络） |
+| `make test-online` | `test` + `selftest`（额外的腾讯/MyMemory/Google 在线链路自测，需要网络） |
 | `make release` | 校验签名后打 `SelectTranslate-<版本>.zip` + sha256（仓库根目录） |
 | `make clean` | 清理 `dist/`、`.tmp/`、`.build/` 与根目录 zip |
 
