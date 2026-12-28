@@ -49,7 +49,7 @@ func press(_ button: AXUIElement) -> Bool {
 }
 
 func typeText(_ text: String) {
-    let source = CGEventSource(stateID: .hidSystemState)
+    let source = CGEventSource(stateID: .combinedSessionState)
     for scalar in text.unicodeScalars {
         var unit = UniChar(scalar.value)
         let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true)
@@ -62,11 +62,17 @@ func typeText(_ text: String) {
     }
 }
 
-func fill(_ field: AXUIElement, with text: String) {
-    if AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success {
+@discardableResult
+func fill(_ field: AXUIElement, with text: String) -> Bool {
+    // 优先直接写 AXValue（不依赖前台焦点/键盘事件）；NSSecureTextField 可能拒绝，则回退键盘输入。
+    if AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, text as CFString) == .success {
         usleep(120_000)
+        if axString(field, kAXValueAttribute) == text { return true }
+    }
+    if AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success {
+        usleep(160_000)
         // ⌘A 全选后输入，覆盖占位内容
-        let source = CGEventSource(stateID: .hidSystemState)
+        let source = CGEventSource(stateID: .combinedSessionState)
         let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true)
         down?.flags = .maskCommand
         down?.post(tap: .cghidEventTap)
@@ -75,8 +81,10 @@ func fill(_ field: AXUIElement, with text: String) {
         up?.post(tap: .cghidEventTap)
         usleep(80_000)
         typeText(text)
-        usleep(120_000)
+        usleep(160_000)
+        if let read = axString(field, kAXValueAttribute), read == text { return true }
     }
+    return false
 }
 
 let appPath = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : NSString(string: "~/Applications/SelectTranslate.app").expandingTildeInPath
@@ -198,15 +206,36 @@ func run() -> Int32 {
     guard let window else { print("FAIL 没找到 LLM 翻译设置窗口"); return 1 }
     print("  ✅ 设置窗口已打开")
 
-    var fields = collect(window, role: kAXTextFieldRole)
+    var allFields = collect(window, role: kAXTextFieldRole)
+    // macOS 27 上 NSSecureTextField 的 AX role 是 AXTextField，靠 subrole 区分。
     var secureFields = collect(window, role: "AXSecureTextField")
+    if secureFields.isEmpty {
+        secureFields = allFields.filter { axString($0, kAXSubroleAttribute) == "AXSecureTextField" }
+    }
+    var fields = allFields.filter { axString($0, kAXSubroleAttribute) != "AXSecureTextField" }
     print("  文本框=\(fields.count) 安全框=\(secureFields.count)")
     guard fields.count >= 2, secureFields.count >= 1 else { print("FAIL 控件数量不对"); return 1 }
 
+    if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {
+        app.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+        for _ in 0..<20 {
+            usleep(150_000)
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { break }
+        }
+    }
+    print("  frontmost=\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")")
+
     fill(fields[0], with: "http://127.0.0.1:18080/v1")
     fill(fields[1], with: "test-model")
-    fill(secureFields[0], with: "sk-test-123456")
+    let secureFilled = fill(secureFields[0], with: "sk-test-123456")
     usleep(200_000)
+    let endpointReadback = axString(fields[0], kAXValueAttribute) ?? ""
+    let modelReadback = axString(fields[1], kAXValueAttribute) ?? ""
+    print("  字段回读：endpoint=\(endpointReadback) model=\(modelReadback) secure-filled=\(secureFilled)")
+    guard endpointReadback.contains("127.0.0.1:18080"), modelReadback == "test-model" else {
+        print("FAIL 输入框填充未生效（不会继续，以免误用真实 LLM 配置）")
+        return 1
+    }
 
     let buttons = collect(window, role: kAXButtonRole)
     func button(_ title: String) -> AXUIElement? {
@@ -220,7 +249,7 @@ func run() -> Int32 {
     let labels = collect(window, role: kAXStaticTextRole)
     for label in labels {
         let value = axString(label, kAXValueAttribute) ?? ""
-        if value.contains("已保存") || value.contains("不合法") || value.contains("尚未配置") {
+        if value.contains("已保存：") || value.contains("不合法") || value.contains("尚未配置") || value.contains("保存 API Key 失败") {
             status = value
             break
         }
@@ -243,7 +272,8 @@ func run() -> Int32 {
     }
     print("测试结果：\(outcome)")
     guard outcome.contains("测试成功") else { print("FAIL 连接测试失败"); return 1 }
-    print("  ✅ 经钥匙串 Key 访问本地 LLM 服务成功")
+    guard outcome.contains("[mock]") else { print("FAIL 没有打到本地 mock（可能误用了真实 LLM 配置）"); return 1 }
+    print("  ✅ 经钥匙串 Key 访问本地 LLM 服务成功（mock 已应答）")
     return 0
 }
 
