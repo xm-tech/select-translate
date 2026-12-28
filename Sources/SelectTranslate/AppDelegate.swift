@@ -9,7 +9,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var appleLanguageWindow: NSWindow?
 #endif
     private var permissionTimer: Timer?
-    private let selectionService = SelectionService()
+    private let selectionService = SelectionService.shared
+    /// 最近一次激活的非自身 App：菜单/诊断读取选区时使用，避免先激活自身后读不到。
+    private var lastExternalApp: NSRunningApplication?
     private let menu = NSMenu()
     private var hotKeyRef: EventHotKeyRef?
     private var hotKeyHandlerRef: EventHandlerRef?
@@ -38,8 +40,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.setActivationPolicy(.accessory)
         setupStatusItem()
 
+        // macOS 13–25 上 Apple 翻译不可用：若旧配置里选了 Apple，回退到自动，避免每次都失败。
+        if !Settings.provider.isSupportedInThisBuild {
+            Settings.provider = .auto
+        }
+
+        lastExternalApp = NSWorkspace.shared.frontmostApplication.flatMap {
+            $0.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : $0
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(externalAppActivated(_:)),
+            name: NSWorkspace.didActivateApplicationNotification,
+            object: nil
+        )
+
         // 签名自检：bundle 被替换/重签就进入受限模式，不读选区、不读屏幕。
-        let allowUnsigned = CommandLine.arguments.contains("--allow-unsigned")
+        // 本地调试如需绕过，用 ALLOW_UNSIGNED=1 ./scripts/build.sh 做专用调试构建，不再开放公开 CLI 后门。
+#if DEV_ALLOW_UNSIGNED
+        let allowUnsigned = true
+#else
+        let allowUnsigned = false
+#endif
         let integrity = SecurityCheck.integrity()
         if SecurityCheck.isBundled, integrity != .signedByExpectedCert, !allowUnsigned {
             OverlayController.shared.blockForIntegrity(reason: integrity.rawValue)
@@ -99,6 +121,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         rebuildMenu()
+    }
+
+    @objc private func externalAppActivated(_ note: Notification) {
+        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+        guard app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+        lastExternalApp = app
     }
 
     private func rebuildMenu() {
@@ -237,8 +265,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - 菜单动作
 
     @objc private func translateSelectionFromMenu() {
-        NSApp.activate(ignoringOtherApps: false)
-        OverlayController.shared.translateCurrentSelectionForMenu()
+        // 不能先激活自身：选区读取依赖目标 App（最近一次的非自身前台 App）。
+        let target = lastExternalApp ?? NSWorkspace.shared.frontmostApplication
+        OverlayController.shared.translateCurrentSelectionForMenu(targetApp: target)
     }
 
     @objc private func toggleEnabled() {
@@ -324,7 +353,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Log.configureDefault()
         guard let path = Log.path else { return }
         if !FileManager.default.fileExists(atPath: path) {
-            try? "（暂无日志）\n".data(using: .utf8)?.write(to: URL(fileURLWithPath: path))
+            FileManager.default.createFile(atPath: path,
+                                           contents: "（暂无日志）\n".data(using: .utf8),
+                                           attributes: [.posixPermissions: 0o600])
         }
         NSWorkspace.shared.open(URL(fileURLWithPath: path))
     }
@@ -334,9 +365,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func showAbout() {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "未知"
         presentAlert(title: "划词翻译",
                      message: """
-                     版本 1.2
+                     版本 \(version)
 
                      在任意 App 中选中文字，点「译」即可翻译：
                      · 选中英文 → 中文
@@ -379,25 +411,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func runDiagnostics() {
+        // 先记录目标 App 再激活自身，否则诊断只会看到自己。
+        let targetPID: pid_t? = (lastExternalApp ?? NSWorkspace.shared.frontmostApplication)?.processIdentifier
         NSApp.activate(ignoringOtherApps: true)
 
         Task { [weak self] in
+            let targetApp = targetPID.flatMap { NSRunningApplication(processIdentifier: $0) }
             var lines: [String] = []
             let trusted = AXIsProcessTrusted()
             lines.append("辅助功能权限：\(trusted ? "已授权" : "未授权（读不到选区）")")
             lines.append("屏幕录制权限：\(ScreenRecordingPermission.isGranted ? "已授权" : "未授权（截图翻译不可用）")")
-            lines.append("日志文件：\(Log.path ?? "unknown")（\(Log.sizeBytes) 字节，权限 0600）")
+            lines.append("日志文件：\(Log.path ?? "unknown")（\(Log.sizeBytes) 字节，权限 \(Log.permissionsOctal)）")
             lines.append("联网翻译：\(Settings.networkTranslation ? "允许（仅本地开关未开启）" : "已禁止（仅本地）")")
             lines.append("LLM：\(LLMStore.hostDescription) · \(LLMStore.model) · 开关\(LLMStore.enabled ? "开" : "关") · Key\(LLMStore.hasKey ? "已保存" : "未配置")")
             lines.append("生效路由：\(ProviderPlan.effectiveRoute(preferred: Settings.provider, networkAllowed: Settings.networkTranslation, llmReady: LLMTranslator.isReady()))")
             lines.append("签名状态：\(SecurityCheck.signingSummary())")
             lines.append("运行模式：\(OverlayController.shared.isBlockedForIntegrity ? "受限（签名不符）" : "正常")")
 
-            if let app = NSWorkspace.shared.frontmostApplication {
+            if let app = targetApp {
                 lines.append("前台 App：\(app.localizedName ?? "?") (\(app.bundleIdentifier ?? "?"))")
             }
 
-            let selection = SelectionService().currentSelection(useClipboardFallback: false)
+            let selection = SelectionService.shared.currentSelection(useClipboardFallback: false, targetApp: targetApp)
             if let selection {
                 lines.append("当前选区：\(selection.text.count) 字符（\(selection.appName)）")
                 if let rect = selection.rect {
@@ -420,13 +455,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
 #endif
 
-            for kind in [ProviderChoice.tencent, .mymemory] {
-                do {
-                    let result = try await Translator.shared.translate("Hello, world.", preferred: kind)
-                    lines.append("\(kind.shortName)：可用（\(result.translated)）")
-                } catch {
-                    let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                    lines.append("\(kind.shortName)：不可用（\(message)）")
+            if !Settings.networkTranslation {
+                lines.append("腾讯翻译：已禁用（仅本地模式）")
+                lines.append("MyMemory：已禁用（仅本地模式）")
+                lines.append("Google：已禁用（仅本地模式）")
+                lines.append("LLM：已禁用（仅本地模式）")
+            } else {
+                for kind in [ProviderChoice.tencent, .mymemory, .google] {
+                    do {
+                        let result = try await Translator.shared.translate("Hello, world.", preferred: kind)
+                        if result.provider == kind.displayName {
+                            lines.append("\(kind.shortName)：可用（\(result.translated)）")
+                        } else {
+                            lines.append("\(kind.shortName)：被降级为 \(result.provider)（\(result.translated)）")
+                        }
+                    } catch {
+                        let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                        lines.append("\(kind.shortName)：不可用（\(message)）")
+                    }
+                }
+                if LLMStore.hasKey {
+                    lines.append("LLM：\(LLMTranslator.isReady() ? "已启用" : "未启用或未配置完整")（\(LLMStore.hostDescription) · \(LLMStore.model)）")
+                } else {
+                    lines.append("LLM：未配置 Key")
                 }
             }
 

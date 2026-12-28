@@ -6,9 +6,18 @@ enum SecurityPolicy {
     /// 单个翻译请求最多接受多少字节的响应体（防止超大响应打爆内存）。
     static let maxResponseBytes = 2 * 1024 * 1024
 
-    /// 一次翻译最多切成多少块，避免超长文本把第三方服务打成刷屏/被风控。
+    /// 一次翻译最多切成多少块（下限），避免超长文本把第三方服务打成刷屏/被风控。
     static let maxChunks = 20
 
+    /// 合法输入（≤ Settings.maxCharacters）用给定 limit 切块时最坏需要的块数：
+    /// 每块至少能装下 limit/2 左右的内容（句子边界可能让单块只装半块）。
+    /// 返回与 maxChunks 的较大值，避免 ≤5000 字合法文本被误报「文本过长」。
+    static func allowedChunks(forTextLength length: Int, chunkLimit: Int) -> Int {
+        guard chunkLimit > 2 else { return maxChunks }
+        let half = chunkLimit / 2
+        let worst = (length + half - 1) / half
+        return max(maxChunks, worst)
+    }
     /// OCR 结果最多保留多少字符。
     static let maxOCRCharacters = 5_000
 
@@ -42,10 +51,10 @@ enum SecurityPolicy {
         }
     }
 
-    /// 日志/错误里展示 Key 时只留头尾，避免整串泄露。
+    /// 日志/错误里展示 Key 时只留头尾（最多各 2 位），避免整串泄露。
     static func redact(_ secret: String) -> String {
         guard secret.count > 8 else { return "***" }
-        return "\(secret.prefix(3))…\(secret.suffix(4))"
+        return "\(secret.prefix(2))…\(secret.suffix(2))"
     }
 
     static func clamp(_ text: String, to limit: Int) -> String {

@@ -24,6 +24,7 @@ enum TextRecognizer {
         for (attempt, level) in [(1, VNRequestTextRecognitionLevel.accurate),
                                  (2, .accurate),
                                  (3, .fast)] {
+            try Task.checkCancellation()
             do {
                 // fast 模式对字号的容忍度差，先放大再识别，效果接近 accurate
                 let ocrInput = attempt == 3 ? (upscaled(input) ?? input) : input
@@ -33,7 +34,7 @@ enum TextRecognizer {
                 }
                 return text
             } catch let error as RecognizeError {
-                if case .noText = error { throw error }
+                // noText 也继续尝试后续兜底（至少试一次放大 fast），避免小字/低对比直接失败。
                 lastError = error
             } catch {
                 lastError = error
@@ -70,7 +71,13 @@ enum TextRecognizer {
     private static func upscaled(_ image: CGImage) -> CGImage? {
         let shortSide = CGFloat(min(image.width, image.height))
         guard shortSide > 0 else { return nil }
-        let scale = min(4, max(1, 1800 / shortSide))
+        var scale = min(4, max(1, 1800 / shortSide))
+        // 放大后的总像素也不得超过 maxImagePixels，避免细长选区放大成巨型位图。
+        let pixels = Double(image.width) * Double(image.height)
+        if pixels > 0 {
+            let maxScale = (Double(SecurityPolicy.maxImagePixels) / pixels).squareRoot()
+            scale = min(scale, CGFloat(maxScale))
+        }
         guard scale > 1.01 else { return nil }
         let width = Int(CGFloat(image.width) * scale)
         let height = Int(CGFloat(image.height) * scale)

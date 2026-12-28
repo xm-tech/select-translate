@@ -11,10 +11,60 @@ BUNDLE="$ROOT/dist/$APP_NAME.app"
 TMP="$ROOT/.tmp"
 CACHE="$TMP/modcache"
 SOURCES="$ROOT/Sources/SelectTranslate"
-VERSION="${VERSION:-$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ROOT/app/Info.plist" 2>/dev/null || echo 1.7)}"
-TARGET_ARCH="${TARGET_ARCH:-arm64}"
+VERSION="${VERSION:-$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ROOT/app/Info.plist" 2>/dev/null || echo 1.8)}"
+TARGET_ARCH="${TARGET_ARCH:-$(uname -m)}"
 
 mkdir -p "$TMP" "$CACHE"
+
+# 本地稳定签名身份（仓库之外）：必须在编译前解析，
+# 以便把预期证书根编译进二进制（不再信任可被重签名者改写的 Info.plist）。
+SIGNING_DIR="${SIGNING_DIR:-$HOME/Library/Application Support/SelectTranslate/signing}"
+SIGNING_KEYCHAIN="${SIGNING_KEYCHAIN:-$SIGNING_DIR/signing.keychain-db}"
+SIGNING_CERT_NAME="${SIGNING_CERT_NAME:-SelectTranslate Local Signing}"
+SIGNING_HASH=""
+
+load_signing_identity() {
+    if [[ -z "${SIGNING_KEY_PASS:-}" ]]; then
+        # keychain 密码本身也存在登录钥匙串里，脚本不落明文。
+        SIGNING_KEY_PASS="$(security find-generic-password -s com.maxion.selecttranslate.signing -a keychain-password -w 2>/dev/null || true)"
+    fi
+    SIGNING_HASH=""
+    if [[ -f "$SIGNING_KEYCHAIN" ]]; then
+        security unlock-keychain -p "$SIGNING_KEY_PASS" "$SIGNING_KEYCHAIN" >/dev/null 2>&1 || true
+        SIGNING_HASH="$(security find-certificate -c "$SIGNING_CERT_NAME" -p "$SIGNING_KEYCHAIN" 2>/dev/null \
+            | openssl x509 -noout -fingerprint -sha1 2>/dev/null | cut -d= -f2 | tr -d ':')"
+    fi
+}
+
+if [[ "${AUTO_SIGNING:-1}" == "0" ]]; then
+    SIGNING_HASH=""
+    echo "==> AUTO_SIGNING=0：跳过签名身份，本次使用 ad-hoc 签名（App 启动会进入受限模式）"
+else
+    load_signing_identity
+    # 还没有签名身份（全新克隆 / CI）：自动生成一个，避免 ad-hoc 签名让 App 启动时
+    # 因缺少预期证书根进入「受限模式」（什么都不能做）。
+    # 注意：只在 keychain 文件不存在时自动生成，已存在但解锁失败时不碰它（避免密码错乱）。
+    # 需要纯 ad-hoc 构建时传 AUTO_SIGNING=0。
+    if [[ -z "$SIGNING_HASH" && ! -f "$SIGNING_KEYCHAIN" ]]; then
+        echo "==> 尚未准备本地签名身份，自动运行 scripts/setup-signing.sh（AUTO_SIGNING=0 可关闭）"
+        if "$ROOT/scripts/setup-signing.sh" >/dev/null; then
+            load_signing_identity
+        else
+            echo "    自动准备签名身份失败，退回 ad-hoc 签名" >&2
+        fi
+    fi
+fi
+
+# 把预期证书根编译进二进制：
+# - 它无法通过修改包内 Info.plist 被改写；
+# - 配合 SecurityCheck 里的 SecStaticCodeCheckValidity，篡改资源/重签名会被拦住。
+BUILD_TRUST_SWIFT="$TMP/BuildTrust.generated.swift"
+cat > "$BUILD_TRUST_SWIFT" <<EOF
+// 由 scripts/build.sh 自动生成，请勿手改
+enum BuildTrust {
+    static let expectedCertRoot = "${SIGNING_HASH}"
+}
+EOF
 
 echo "==> 检查 SDK 版本"
 SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
@@ -34,12 +84,19 @@ if [ "${SDK_MAJOR}" -lt 26 ]; then
 else
   echo "    当前 SDK 为 ${SDK_VERSION}，启用 Apple 本地翻译"
 fi
+SOURCE_FILES+=("$BUILD_TRUST_SWIFT")
+
+DEV_DEFINE=""
+if [[ "${ALLOW_UNSIGNED:-0}" == "1" ]]; then
+  DEV_DEFINE="-DDEV_ALLOW_UNSIGNED"
+  echo "    ⚠️  ALLOW_UNSIGNED=1：本次为调试构建，允许绕过受限模式（切勿分发）"
+fi
 
 echo "==> 编译 Swift 源码"
 swiftc -O -swift-version 5 \
   -target "$TARGET_ARCH-apple-macos13.0" \
   -module-cache-path "$CACHE" \
-  ${APPLE_DEFINE} \
+  ${APPLE_DEFINE} ${DEV_DEFINE} \
   "${SOURCE_FILES[@]}" \
   -o "$TMP/$APP_NAME"
 
@@ -66,42 +123,7 @@ printf 'APPL????' > "$BUNDLE/Contents/PkgInfo"
 
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$BUNDLE/Contents/Info.plist" >/dev/null 2>&1 || true
 
-# 本地稳定签名身份：用自签名证书签名后，App 的「指定要求」由证书决定，
-# 重建不会改变身份，系统授权（辅助功能/屏幕录制）不会因为更新而失效。
-# 签名身份放在仓库之外：任何能读仓库的人都不应拿到签名私钥。
-SIGNING_DIR="${SIGNING_DIR:-$HOME/Library/Application Support/SelectTranslate/signing}"
-SIGNING_KEYCHAIN="${SIGNING_KEYCHAIN:-$SIGNING_DIR/signing.keychain-db}"
-SIGNING_CERT_NAME="${SIGNING_CERT_NAME:-SelectTranslate Local Signing}"
-SIGNING_HASH=""
-
-load_signing_identity() {
-    if [[ -z "${SIGNING_KEY_PASS:-}" ]]; then
-        # keychain 密码本身也存在登录钥匙串里，脚本不落明文。
-        SIGNING_KEY_PASS="$(security find-generic-password -s com.maxion.selecttranslate.signing -a keychain-password -w 2>/dev/null || true)"
-    fi
-    SIGNING_HASH=""
-    if [[ -f "$SIGNING_KEYCHAIN" ]]; then
-        security unlock-keychain -p "$SIGNING_KEY_PASS" "$SIGNING_KEYCHAIN" >/dev/null 2>&1 || true
-        SIGNING_HASH="$(security find-certificate -c "$SIGNING_CERT_NAME" -p "$SIGNING_KEYCHAIN" 2>/dev/null \
-            | openssl x509 -noout -fingerprint -sha1 2>/dev/null | cut -d= -f2 | tr -d ':')"
-    fi
-}
-
-load_signing_identity
-# 还没有签名身份（全新克隆 / CI）：自动生成一个，避免 ad-hoc 签名让 App 启动时
-# 因缺少 STExpectedCertRoot 进入「受限模式」（什么都不能做）。
-# 注意：只在 keychain 文件不存在时自动生成，已存在但解锁失败时不碰它（避免密码错乱）。
-# 需要纯 ad-hoc 构建时传 AUTO_SIGNING=0。
-if [[ -z "$SIGNING_HASH" && ! -f "$SIGNING_KEYCHAIN" && "${AUTO_SIGNING:-1}" != "0" ]]; then
-    echo "==> 尚未准备本地签名身份，自动运行 scripts/setup-signing.sh（AUTO_SIGNING=0 可关闭）"
-    if "$ROOT/scripts/setup-signing.sh" >/dev/null; then
-        load_signing_identity
-    else
-        echo "    自动准备签名身份失败，退回 ad-hoc 签名" >&2
-    fi
-fi
-
-# 把预期证书根写进 Info.plist，App 启动时据此做签名自检（防替换）。
+# 把预期证书根写进 Info.plist 仅供诊断（真正判断以编译期常量为准）。
 if [[ -n "$SIGNING_HASH" ]]; then
     PLIST="$BUNDLE/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Delete :STExpectedCertRoot" "$PLIST" >/dev/null 2>&1 || true

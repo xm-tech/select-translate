@@ -39,6 +39,10 @@ final class AppleLanguagePackModel: ObservableObject {
     private var pending: [TranslationDirection] = []
 
     func refresh(force: Bool) async {
+        if force {
+            AppleTranslator.invalidateStatusCache()
+            Translator.shared.clearCache()
+        }
         enToZhInstalled = await AppleTranslator.isInstalled(for: .enToZh)
         zhToEnInstalled = await AppleTranslator.isInstalled(for: .zhToEn)
         enToZhText = "英 → 中：\(enToZhInstalled ? "已下载，离线可用" : "尚未下载")"

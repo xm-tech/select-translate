@@ -191,10 +191,19 @@ final class ResultCardView: NSView {
         needsDisplay = true
     }
 
-    func configureFailure(message: String, appName: String, direction: TranslationDirection = .enToZh) {
-        titleLabel.stringValue = "翻译"
+    func configureFailure(message: String,
+                          appName: String,
+                          direction: TranslationDirection? = .enToZh,
+                          title: String = "翻译") {
+        titleLabel.stringValue = title
         appNameLabel.stringValue = appName
-        updateDirection(direction)
+        if let direction {
+            updateDirection(direction)
+        } else {
+            directionLabel.stringValue = ""
+            directionLabel.isHidden = true
+            layoutCard()
+        }
         plainText = ""
         providerLabel.isHidden = true
         spinner.stopAnimation(nil)
@@ -205,6 +214,11 @@ final class ResultCardView: NSView {
         scrollView.isHidden = false
         applyText(message, color: errorTextColor)
         needsDisplay = true
+    }
+
+    /// 截图模式失败：保留「截图翻译」标题，不显示错误的方向徽标。
+    func configureScreenshotFailure(message: String, appName: String) {
+        configureFailure(message: message, appName: appName, direction: nil, title: "截图翻译")
     }
 
     // MARK: - 截图翻译

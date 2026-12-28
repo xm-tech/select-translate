@@ -30,14 +30,16 @@ enum ProviderChoice: String, CaseIterable {
         }
     }
 
-    /// 当前构建是否包含 Apple 本地翻译（取决于编译时 SDK 是否 >= macOS 26）。
+    /// 当前系统 + 构建是否真的能用 Apple 本地翻译。
+    /// 仅看编译宏不够：用 SDK≥26 构建的包仍可能运行在 macOS 13–25 上。
     var isSupportedInThisBuild: Bool {
         switch self {
         case .apple:
 #if NO_APPLE_TRANSLATION
             return false
 #else
-            return true
+            if #available(macOS 26.0, *) { return true }
+            return false
 #endif
         default:
             return true
@@ -88,25 +90,46 @@ enum TranslationDirection: String, CaseIterable {
         self == .zhToEn ? "zh-CN|en" : "en|zh-CN"
     }
 
-    /// 简单的语言检测：中日韩字符多就当中文，否则当英文。
-    /// 中英混排时中文一个字信息量更大，所以按 2:1 加权。
-    static func detect(_ text: String) -> TranslationDirection {
-        var cjk = 0
+    /// 简单语言猜测：只区分中文 / 英文 / 其他（假名、纯数字符号等）。
+    /// 中英混排时中文一个字信息量更大，按 3:1 加权，避免「使用 URLSession 的 delegate 回调」被误判成英文。
+    static func detectLanguage(_ text: String) -> LanguageGuess {
+        var han = 0
         var latin = 0
+        var kana = 0
         for scalar in text.unicodeScalars {
             switch scalar.value {
-            case 0x4E00...0x9FFF, 0x3400...0x4DBF, 0x3000...0x303F, 0xFF00...0xFFEF:
-                cjk += 1
-            case 0x41...0x5A, 0x61...0x7A:
+            case 0x4E00...0x9FFF, 0x3400...0x4DBF, 0xF900...0xFAFF:
+                han += 1
+            case 0x41...0x5A, 0x61...0x7A, 0xFF21...0xFF3A, 0xFF41...0xFF5A:
                 latin += 1
+            case 0x3040...0x30FF, 0x31F0...0x31FF:
+                kana += 1
             default:
                 break
             }
         }
-        if cjk == 0 { return .enToZh }
-        if latin == 0 { return .zhToEn }
-        return cjk * 2 >= latin ? .zhToEn : .enToZh
+        // 假名占优：日文，不在本工具支持的中英范围内
+        if kana > 0, kana * 2 >= han + latin { return .other }
+        if han == 0, latin == 0 { return .other }
+        if han == 0 { return .english }
+        if latin == 0 { return .chinese }
+        return han * 3 >= latin ? .chinese : .english
     }
+
+    /// 兼容旧调用点；无法判断语言时保持旧行为（按英译中）。
+    static func detect(_ text: String) -> TranslationDirection {
+        switch detectLanguage(text) {
+        case .chinese: return .zhToEn
+        case .english, .other: return .enToZh
+        }
+    }
+}
+
+/// 语言猜测结果：只支持中英互译，其余语言/纯符号归为 `.other`。
+enum LanguageGuess: Equatable {
+    case chinese
+    case english
+    case other
 }
 
 enum Settings {

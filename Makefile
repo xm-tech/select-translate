@@ -11,15 +11,16 @@ APP_BIN := $(APP_DIR)/Contents/MacOS/$(APP_NAME)
 DIST_DIR := dist/$(APP_NAME).app
 DIST_BIN := $(DIST_DIR)/Contents/MacOS/$(APP_NAME)
 LOG := $(HOME)/Library/Logs/$(APP_NAME).log
-VERSION ?= $(shell /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' app/Info.plist 2>/dev/null || echo 1.7)
-TARGET_ARCH ?= arm64
+VERSION ?= $(shell /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' app/Info.plist 2>/dev/null || echo 1.8)
+TARGET_ARCH ?= $(shell uname -m)
 SWIFT_FLAGS := -O -swift-version 5 -target $(TARGET_ARCH)-apple-macos13.0 -module-cache-path .tmp/modcache
+E2E_ARGS ?= --no-close-docs
 export VERSION TARGET_ARCH
 
 .DEFAULT_GOAL := help
 .PHONY: help build install regrant setup run stop logs doctor \
         selftest appletest axtest snapshot icon tools e2e e2e-zh e2e-chrome e2e-vscode e2e-llm mock-llm \
-        security test clean release
+        security offline-selftest verify-integrity test clean release
 
 help: ## 显示可用命令
 	@echo ""
@@ -54,6 +55,7 @@ doctor: ## 检查环境：SDK、安装位置、辅助功能授权
 	@echo "架构:       $$(uname -m)"
 	@echo "安装位置:   $(APP_DIR)"
 	@if [ -x "$(APP_BIN)" ]; then echo "已安装:     是"; else echo "已安装:     否（先跑 make setup）"; fi
+	@if [ -x "$(APP_BIN)" ]; then "$(APP_BIN)" --permissions || true; fi
 	@if [ -f "$(LOG)" ]; then echo "最近启动:   $$(grep 'launched' "$(LOG)" | tail -1)"; fi
 
 selftest: build ## 命令行翻译自测（腾讯 / MyMemory / Google，中英双向）
@@ -83,12 +85,12 @@ tools: ## 编译端到端测试工具
 e2e: build tools ## 英文划词端到端（TextEdit：选区、按钮、卡片、✕、复制、点别处）
 	@$(MAKE) stop
 	rm -rf .tmp/e2e-out
-	./.tmp/e2e "$(DIST_BIN)"
+	./.tmp/e2e "$(DIST_BIN)" $(E2E_ARGS)
 
 e2e-zh: build tools ## 中文划词端到端（中译英方向识别 + 复制英文）
 	@$(MAKE) stop
 	rm -rf .tmp/e2e-zh-out
-	./.tmp/e2e-zh "$(DIST_BIN)"
+	./.tmp/e2e-zh "$(DIST_BIN)" $(E2E_ARGS)
 
 e2e-chrome: build tools ## Chrome 划词端到端（拖选 → ⌘C 兜底 → 按钮 → 翻译 → 关闭）
 	@$(MAKE) stop
@@ -100,12 +102,16 @@ e2e-vscode: build tools ## VS Code 划词端到端（Electron ⌘C 兜底链路�
 	rm -rf .tmp/e2e-vscode-out
 	./.tmp/e2e-vscode "$(DIST_BIN)"
 
-e2e-llm: build tools ## LLM 设置窗端到端（自带本地 mock LLM 127.0.0.1:18080，需先 make install）
+e2e-llm: build tools ## LLM 设置窗端到端（本地 mock LLM；已有真实 Key 时默认拒绝，E2E_ALLOW_KEY_OVERWRITE=1 后自动备份/恢复）
 	@test -x "$(APP_BIN)" || { echo "找不到 $(APP_BIN)，请先 make install"; exit 1; }
 	@$(MAKE) stop
+	@if command -v lsof >/dev/null 2>&1 && lsof -ti tcp:18080 >/dev/null 2>&1; then \
+		echo "端口 18080 被占用，清理残留进程"; lsof -ti tcp:18080 | xargs kill 2>/dev/null || true; sleep 0.5; \
+	fi
 	@python3 Tools/mock-llm.py > .tmp/mock-llm.log 2>&1 & echo $$! > .tmp/mock-llm.pid
 	@sleep 1
 	@./.tmp/e2e-llm "$(APP_DIR)"; rc=$$?; \
+		if [ $$rc -ne 0 ]; then echo "---- mock-llm.log ----"; cat .tmp/mock-llm.log 2>/dev/null; fi; \
 		kill "$$(cat .tmp/mock-llm.pid 2>/dev/null)" 2>/dev/null || true; \
 		rm -f .tmp/mock-llm.pid; \
 		exit $$rc
@@ -116,11 +122,17 @@ mock-llm: ## 启动本地假 LLM（127.0.0.1:18080，供 e2e-llm / 手动测试�
 security: build ## 安全自检（HTTPS/上限/日志/仅本地/签名）
 	"$(DIST_BIN)" --security-selftest
 
-test: security selftest e2e e2e-zh ## 全部自测：安全 + 翻译链路 + 中英两套 E2E
+offline-selftest: build ## 离线自测（纯函数，不依赖网络/钥匙串/GUI，可作 CI 门禁）
+	"$(DIST_BIN)" --offline-selftest
+
+verify-integrity: build ## 签名自检回归：篡改副本必须被拒绝
+	./scripts/verify-integrity.sh
+
+test: security offline-selftest verify-integrity selftest e2e e2e-zh ## 全部自测：安全 + 离线 + 完整性 + 翻译链路 + E2E
 
 clean: ## 清理构建产物与临时文件
 	rm -rf .tmp dist .build
+	rm -f $(APP_NAME)-*.zip $(APP_NAME)-*.zip.sha256
 
-release: build ## 打发布包（zip + sha256）
-	ditto -c -k --sequesterRsrc --keepParent "$(DIST_DIR)" "$(APP_NAME)-$(VERSION).zip"
-	shasum -a 256 "$(APP_NAME)-$(VERSION).zip" | tee "$(APP_NAME)-$(VERSION).zip.sha256"
+release: ## 打发布包（zip + sha256，校验签名后输出到仓库根目录）
+	./scripts/package.sh

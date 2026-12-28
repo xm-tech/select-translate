@@ -35,7 +35,7 @@ final class OverlayController {
     private let buttonMargin: CGFloat = 7
     private let buttonSize = NSSize(width: 44, height: 28)
 
-    private let selectionService = SelectionService()
+    private let selectionService = SelectionService.shared
     private let buttonPanel = FloatingPanel(wantsKey: false)
     private let resultPanel = FloatingPanel(wantsKey: false)
     private let resultContainer = NSView()
@@ -45,6 +45,11 @@ final class OverlayController {
 
     private var lastSelection: SelectionInfo?
     private var activeSelection: SelectionInfo?
+    private enum ActiveRequest {
+        case selection(SelectionInfo)
+        case screenshot(image: CGImage, rect: CGRect, ocrText: String?)
+    }
+    private var activeRequest: ActiveRequest?
     private var dismissedSignature: String?
     private var dismissedAt: Date?
     private var pollTimer: Timer?
@@ -58,6 +63,8 @@ final class OverlayController {
     private var monitors: [Any] = []
     private var started = false
     private var translating = false
+    private let selectionQueue = DispatchQueue(label: "com.maxion.selecttranslate.selection", qos: .userInitiated)
+    private var pollInFlight = false
 
     private init() {
         translateButton = PillView(title: "译",
@@ -159,6 +166,11 @@ final class OverlayController {
                     hypot(NSEvent.mouseLocation.x - start.x, NSEvent.mouseLocation.y - start.y)
                 } ?? 0
                 let allowFallback = dragged > 4 || self.lastMouseDownClickCount >= 2 || event.clickCount >= 2
+                if allowFallback {
+                    // 用户重新拖选/双击：清掉上次关闭时的抑制，允许同一段文本重新弹按钮。
+                    self.dismissedSignature = nil
+                    self.dismissedAt = nil
+                }
                 self.scheduleSelectionCheck(after: 0.12, allowClipboardFallback: allowFallback)
             }
         }
@@ -168,6 +180,11 @@ final class OverlayController {
         }
         let localKey = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
             guard event.keyCode == 53 else { return event }
+            // 框选遮罩激活时，Esc 应先取消框选，而不是被卡片/按钮的 dismissAll 吞掉。
+            if RegionCaptureController.shared.isActive {
+                RegionCaptureController.shared.cancel()
+                return nil
+            }
             self?.dismissAll(remember: true)
             return nil
         }
@@ -221,8 +238,25 @@ final class OverlayController {
             return
         }
         guard !resultPanel.isVisible, !translating else { return }
+        guard !pollInFlight else { return }
+        pollInFlight = true
 
-        guard let selection = selectionService.currentSelectionAfterMouseUp(useClipboardFallback: allowClipboardFallback) else {
+        // AX IPC / ⌘C 兜底可能阻塞几十到几百毫秒，放到后台队列，避免冻结菜单栏与浮层。
+        let service = selectionService
+        selectionQueue.async { [weak self] in
+            let selection = service.currentSelectionAfterMouseUp(useClipboardFallback: allowClipboardFallback)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.pollInFlight = false
+                guard !self.isBlockedForIntegrity, Settings.enabled,
+                      !self.resultPanel.isVisible, !self.translating else { return }
+                self.applyPollResult(selection)
+            }
+        }
+    }
+
+    private func applyPollResult(_ selection: SelectionInfo?) {
+        guard let selection else {
             // ⌘C 兜底拿到的选区无法持续探测（AX 里没有选区信息），按钮已经弹出来了就留着，
             // 等用户点别处 / 按 Esc 再收起，否则按钮会在两次轮询之间闪一下就消失。
             if buttonPanel.isVisible, let last = lastSelection, last.usedClipboard {
@@ -280,12 +314,35 @@ final class OverlayController {
         dismissedAt = Date()
         buttonPanel.orderOut(nil)
         activeSelection = selection
+        activeRequest = .selection(selection)
         startTranslation(for: selection)
     }
 
     private func retryTapped() {
-        guard let selection = activeSelection else { return }
-        startTranslation(for: selection)
+        guard !translating else { return }
+        guard !isBlockedForIntegrity else { return }
+        switch activeRequest {
+        case .selection(let selection):
+            startTranslation(for: selection)
+        case .screenshot(let image, let rect, let ocrText):
+            if let ocrText, !ocrText.isEmpty {
+                // OCR 已成功，只重跑翻译（不重复识别）
+                let id = UUID()
+                translationID = id
+                resultCard.configureScreenshotLoading(appName: "截图")
+                positionResultPanel()
+                resultPanel.orderFrontRegardless()
+                startScreenshotTranslation(text: ocrText, id: id)
+            } else {
+                // OCR 阶段失败：重跑 OCR
+                startScreenshotOCR(image: image, rect: rect)
+            }
+        case .none:
+            // 兼容无上下文的旧路径（理论上不会走到）
+            if let selection = activeSelection, !selection.text.isEmpty {
+                startTranslation(for: selection)
+            }
+        }
     }
 
     // MARK: - 截图翻译
@@ -294,9 +351,6 @@ final class OverlayController {
     func translateScreenshot(image: CGImage, rect: CGRect) {
         guard !isBlockedForIntegrity else { return }
         guard !translating else { return }
-        translating = true
-        let id = UUID()
-        translationID = id
 
         // 用一条「虚拟选区」复用现有的定位逻辑（卡片显示在框选区域下方）
         let anchor = SelectionInfo(text: "",
@@ -306,7 +360,18 @@ final class OverlayController {
                                    bundleID: nil,
                                    usedClipboard: false)
         activeSelection = anchor
+        activeRequest = .screenshot(image: image, rect: rect, ocrText: nil)
         lastSelection = nil
+        startScreenshotOCR(image: image, rect: rect)
+    }
+
+    private func startScreenshotOCR(image: CGImage, rect: CGRect) {
+        guard !isBlockedForIntegrity else { return }
+        guard !translating else { return }
+        translating = true
+        translateTask?.cancel()
+        let id = UUID()
+        translationID = id
         hideButton(remember: false)
 
         resultCard.configureScreenshotLoading(appName: "截图")
@@ -314,14 +379,37 @@ final class OverlayController {
         resultPanel.orderFrontRegardless()
         Log.info("screenshot translate start rect=\(Int(rect.minX)),\(Int(rect.minY)) \(Int(rect.width))×\(Int(rect.height))")
 
+        translateTask = Task { [weak self] in
+            do {
+                let recognized = try TextRecognizer.recognize(image)
+                let text = SecurityPolicy.clamp(recognized, to: SecurityPolicy.maxOCRCharacters)
+                guard !text.isEmpty else { throw TextRecognizer.RecognizeError.noText }
+                DispatchQueue.main.async {
+                    guard let self, self.translationID == id else { return }
+                    self.activeRequest = .screenshot(image: image, rect: rect, ocrText: text)
+                    self.translating = false
+                    self.startScreenshotTranslation(text: text, id: id)
+                }
+            } catch {
+                let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                DispatchQueue.main.async {
+                    guard let self, self.translationID == id else { return }
+                    self.translating = false
+                    self.resultCard.configureScreenshotFailure(message: message, appName: "截图")
+                    self.positionResultPanel()
+                    Log.info("screenshot translate error=\(message)")
+                }
+            }
+        }
+    }
+
+    private func startScreenshotTranslation(text: String, id: UUID) {
+        translating = true
+        translateTask?.cancel()
         let preferred = Settings.provider
         let requested = Settings.direction == .auto ? nil : Settings.direction
         translateTask = Task { [weak self] in
             do {
-                let recognized = try await Task.detached(priority: .userInitiated) {
-                    try TextRecognizer.recognize(image)
-                }.value
-                let text = SecurityPolicy.clamp(recognized, to: SecurityPolicy.maxOCRCharacters)
                 let result = try await Translator.shared.translate(text,
                                                                    preferred: preferred,
                                                                    direction: requested ?? .auto)
@@ -339,7 +427,7 @@ final class OverlayController {
                 DispatchQueue.main.async {
                     guard let self, self.translationID == id else { return }
                     self.translating = false
-                    self.resultCard.configureFailure(message: message, appName: "截图")
+                    self.resultCard.configureScreenshotFailure(message: message, appName: "截图")
                     self.positionResultPanel()
                     Log.info("screenshot translate error=\(message)")
                 }
@@ -352,8 +440,10 @@ final class OverlayController {
     private func startTranslation(for selection: SelectionInfo) {
         guard !isBlockedForIntegrity else { return }
         translating = true
+        translateTask?.cancel()
         let id = UUID()
         translationID = id
+        activeRequest = .selection(selection)
         let requested = Settings.direction
         let effective: TranslationDirection = requested == .auto
             ? TranslationDirection.detect(selection.text)
@@ -401,6 +491,7 @@ final class OverlayController {
         resultPanel.orderOut(nil)
         buttonPanel.orderOut(nil)
         activeSelection = nil
+        activeRequest = nil
     }
 
     private func positionResultPanel() {
@@ -484,25 +575,29 @@ final class OverlayController {
         return min(max(value, lower), upper)
     }
 
-    /// 「同一段选区」的判定键。这里刻意**不**把选区矩形算进去：
-    /// 同一个选区在两次 AX 查询之间常常会有一两个像素的抖动（多行选区尤其明显），
-    /// 一旦矩形参与判定，关闭卡片后轮询就会把「译」又弹出来，看着像关不掉。
-    /// 文字变了就算新选区，用户重新选别的内容时按钮会正常出现。
+    /// 「同一段选区」的判定键：pid + 字符数 + 全文 FNV-1a 哈希。
+    /// 刻意不把选区矩形算进去：同一选区在两次 AX 查询之间常有一两像素抖动。
     private static func signature(for selection: SelectionInfo) -> String {
-        let prefix = String(selection.text.prefix(160))
-        return "\(selection.pid)|\(prefix)"
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in selection.text.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x100000001b3
+        }
+        return "\(selection.pid)|\(selection.text.count)|\(String(hash, radix: 16))"
     }
 
     // MARK: - 菜单栏用
 
-    func translateCurrentSelectionForMenu() {
-        guard let selection = selectionService.currentSelection(useClipboardFallback: true) else {
+    func translateCurrentSelectionForMenu(targetApp: NSRunningApplication? = nil) {
+        guard !isBlockedForIntegrity else { return }
+        guard !translating else { return }
+        guard let selection = selectionService.currentSelection(useClipboardFallback: true, targetApp: targetApp) else {
             NSSound.beep()
             return
         }
         activeSelection = selection
         lastSelection = selection
-        translating = true
+        activeRequest = .selection(selection)
         startTranslation(for: selection)
     }
 

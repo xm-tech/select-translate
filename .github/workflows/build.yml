@@ -16,6 +16,7 @@ jobs:
     # Apple 翻译模块（-DNO_APPLE_TRANSLATION）——这里只验证「其余代码能编译、能打包」。
     # 正式 Release 由维护者在 macOS 26+ SDK 的机器上构建后手动发布。
     runs-on: macos-15-intel
+    timeout-minutes: 20
     env:
       # CI 不依赖 runner 的登录钥匙串生成签名身份，保持 ad-hoc 构建；
       # 安全自测会对签名项如实报 SKIP（强制校验由 App 运行时的受限模式兜底）。
@@ -24,6 +25,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: 缓存 Swift 模块缓存
+        uses: actions/cache@v4
+        with:
+          path: .tmp/modcache
+          key: ${{ runner.os }}-swift-modcache-${{ hashFiles('Sources/**/*.swift') }}
+          restore-keys: |
+            ${{ runner.os }}-swift-modcache-
 
       - name: 环境信息
         run: |
@@ -36,17 +45,21 @@ jobs:
           set -euo pipefail
           echo "-- 不允许明文 HTTP 端点"
           # 只允许 https；本机回环（127.0.0.1 / localhost）允许 http，供 Ollama 等本地推理使用。
-          if grep -rnE '"http://' Sources/ | grep -v 'SelfTest.swift' | grep -vE '127\.0\.0\.1|localhost'; then
+          # SelfTest.swift 里只允许 http://example.com 作为「拒绝 http」的测试样例。
+          if grep -rnE '"http://' Sources/ | grep -vE '127\.0\.0\.1|localhost' | grep -v 'SelfTest\.swift.*http://example\.com'; then
             echo "发现非本机的 http:// 端点"; exit 1
           fi
           echo "-- 不允许下载并执行远程代码（curl/wget/osascript/NSTask）"
           if grep -rnE '\b(curl|wget|osascript|NSTask)\b' Sources/; then echo "发现可疑执行入口"; exit 1; fi
           echo "-- 只允许通过 open 打开系统设置（唯一一次 Process()）"
-          count="$(grep -rn 'Process()' Sources/ | wc -l | tr -d ' ')"
+          count="$({ grep -rn 'Process()' Sources/ || true; } | wc -l | tr -d ' ')"
           if [ "$count" != "1" ]; then echo "Process() 出现 $count 次，预期 1 次"; exit 1; fi
 
       - name: 构建 App
         run: ./scripts/build.sh
+
+      - name: 编译 E2E 工具
+        run: make tools
 
       - name: 校验产物
         run: |
@@ -59,12 +72,21 @@ jobs:
           codesign --verify --strict --verbose=2 "$APP"
           file "$APP/Contents/MacOS/SelectTranslate"
 
-      - name: 安全自检（用本机架构重新构建以便执行）
+      - name: 离线自检与安全自检（用本机架构重新构建以便执行）
         run: |
           set -euo pipefail
           TARGET_ARCH="$(uname -m)" ./scripts/build.sh
           ./dist/SelectTranslate.app/Contents/MacOS/SelectTranslate --security-selftest
+          ./dist/SelectTranslate.app/Contents/MacOS/SelectTranslate --offline-selftest
+          ./scripts/verify-integrity.sh
 
-      - name: 冒烟（翻译链路，需要网络）
-        run: |
-          ./dist/SelectTranslate.app/Contents/MacOS/SelectTranslate --selftest || echo "网络不可用，跳过冒烟"
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: SelectTranslate-app
+          path: dist/SelectTranslate.app
+          if-no-files-found: error
+
+      - name: 冒烟（翻译链路，需要网络，非门禁）
+        continue-on-error: true
+        run: ./dist/SelectTranslate.app/Contents/MacOS/SelectTranslate --selftest

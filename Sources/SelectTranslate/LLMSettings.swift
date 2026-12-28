@@ -56,8 +56,17 @@ enum LLMStore {
     /// 非敏感标记：用户是否保存过 Key。菜单/诊断/设置页只读它，绝不触发钥匙串读取
     /// （旧实现打开菜单就 SecItemCopyMatching，会弹「输入钥匙串密码」并卡住主线程）。
     private static let hasKeyFlagKey = "llmHasKey"
+    private static let keyRevisionKey = "llmKeyRevision"
+    private static let keyLock = NSLock()
 
     static var hasSavedKey: Bool { defaults.bool(forKey: hasKeyFlagKey) }
+
+    /// Key 版本号：保存/清除 Key 时递增，供缓存指纹使用（不读钥匙串、不暴露 Key）。
+    static var keyRevision: Int { defaults.integer(forKey: keyRevisionKey) }
+
+    private static func bumpKeyRevision() {
+        defaults.set(keyRevision + 1, forKey: keyRevisionKey)
+    }
 
     /// 兼容旧调用点：等价于 hasSavedKey，不读钥匙串。
     static var hasKey: Bool { hasSavedKey }
@@ -78,12 +87,15 @@ enum LLMStore {
 
     @discardableResult
     static func saveKey(_ key: String) -> Bool {
+        keyLock.lock()
+        defer { keyLock.unlock() }
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         let ok = Keychain.set(trimmed, account: keyAccount) == errSecSuccess
         if ok {
             cachedKey = trimmed
             defaults.set(true, forKey: hasKeyFlagKey)
+            bumpKeyRevision()
         }
         return ok
     }
@@ -91,6 +103,8 @@ enum LLMStore {
     /// 只在明确需要 Key 时调用（翻译、测试连接）；成功后缓存，避免反复读钥匙串。
     /// 读取失败（用户拒绝授权等）不重试、不阻塞，返回 nil 由调用方给出明确提示。
     static func loadKey() -> String? {
+        keyLock.lock()
+        defer { keyLock.unlock() }
         if let cachedKey, !cachedKey.isEmpty { return cachedKey }
         guard hasSavedKey else { return nil }
         switch Keychain.read(account: keyAccount) {
@@ -120,9 +134,12 @@ enum LLMStore {
     }
 
     static func clearKey() {
+        keyLock.lock()
+        defer { keyLock.unlock() }
         Keychain.clearAll(account: keyAccount)
         cachedKey = nil
         defaults.set(false, forKey: hasKeyFlagKey)
+        bumpKeyRevision()
     }
 
     /// 是否「看起来已配置」：只看非敏感标记与地址，绝不读钥匙串。

@@ -140,7 +140,7 @@ default:
 }
 SWIFT
 
-swiftc -O -swift-version 5 -target arm64-apple-macos13.0 \
+swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos13.0" \
   -module-cache-path "$(dirname "$0")/../.tmp/modcache" \
   "${PROBE}.swift" -o "$PROBE" || { echo "编译探测工具失败" >&2; exit 1; }
 

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 struct TranslationResult {
@@ -11,12 +12,15 @@ struct TranslationResult {
 
 enum TranslationError: LocalizedError {
     case emptyInput
+    case unsupportedInput
     case allProvidersFailed(String)
 
     var errorDescription: String? {
         switch self {
         case .emptyInput:
             return "没有可翻译的文本"
+        case .unsupportedInput:
+            return "没有检测到中文或英文，已跳过翻译"
         case .allProvidersFailed(let detail):
             return "翻译失败：\(detail)"
         }
@@ -57,17 +61,24 @@ final class Translator {
         guard !trimmed.isEmpty else { throw TranslationError.emptyInput }
         // 上限：误选整篇文档时也只翻译前 5000 字。
         let text = SecurityPolicy.clamp(trimmed, to: Settings.maxCharacters)
+        if requested == .auto, TranslationDirection.detectLanguage(text) == .other {
+            throw TranslationError.unsupportedInput
+        }
         let direction: TranslationDirection = requested == .auto ? TranslationDirection.detect(text) : requested
-        // 缓存键必须带上「是否允许联网」与 LLM 配置：否则打开「仅本地翻译」或换模型/清除 Key 后，
-        // 会直接命中此前在线翻译留下的结果（不发请求，但行为与菜单显示的生效路由不一致）。
+        let appleAvailable = await appleAvailabilityIfNeeded(preferred: preferred, direction: direction)
+        // 缓存键必须带上「是否允许联网」、LLM 配置指纹（完整 endpoint/开关/Key 版本）与 Apple 可用状态：
+        // 否则切模式、换模型/端点/Key、装语言包后会命中旧结果或不该命中的缓存。
         let cacheKey = Self.cacheKey(preferred: preferred,
                                      direction: direction,
                                      text: text,
                                      networkAllowed: Settings.networkTranslation,
-                                     llmFingerprint: Self.llmFingerprint())
+                                     llmFingerprint: Self.llmFingerprint(),
+                                     appleAvailable: appleAvailable)
+        let order = try await providerOrder(preferred: preferred,
+                                            direction: direction,
+                                            textLength: text.count,
+                                            appleAvailable: appleAvailable)
         if let hit = cached(for: cacheKey) { return hit }
-
-        let order = try await providerOrder(preferred: preferred, direction: direction, textLength: text.count)
 
         var failures: [String] = []
         for kind in order {
@@ -77,10 +88,17 @@ final class Translator {
                                                provider: kind.displayName,
                                                direction: direction,
                                                isLocal: kind.isLocal)
-                store(result, for: cacheKey)
+                // 只缓存首选服务商的结果：降级结果不固化，避免高优先级服务恢复后仍命中低优先级旧结果。
+                if kind == order.first {
+                    store(result, for: cacheKey)
+                }
                 Log.info("translate ok provider=\(kind.displayName) direction=\(direction.rawValue) chars=\(text.count)")
                 return result
             } catch {
+                // 任务被取消（Esc/✕/新翻译）时立即终止整条 provider 链，不要继续尝试下一家。
+                if error is CancellationError || Task.isCancelled {
+                    throw CancellationError()
+                }
                 let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 failures.append("\(kind.displayName)：\(message)")
                 Log.info("translate failed provider=\(kind.displayName) error=\(message)")
@@ -90,19 +108,27 @@ final class Translator {
     }
 
 
+    /// 只有「自动」「指定 Apple」或「仅本地」需要查询 Apple 语言包状态；
+    /// 显式指定网络服务商时跳过，避免无谓的 MainActor 跳转（也避免死锁）。
+    private func appleAvailabilityIfNeeded(preferred: ProviderChoice,
+                                           direction: TranslationDirection) async -> Bool {
+        var appleAvailable = false
+#if !NO_APPLE_TRANSLATION
+        if #available(macOS 26.0, *),
+           preferred == .auto || preferred == .apple || !Settings.networkTranslation {
+            appleAvailable = await AppleTranslator.isInstalled(for: direction)
+        }
+#endif
+        return appleAvailable
+    }
+
     /// 决定这一次翻译允许走哪些服务商。
     /// - 「仅本地翻译」开启时，网络服务商一律不参与；
     /// - 显式选了网络服务商但处于仅本地模式时，能降级到 Apple 就降级，否则明确报错。
     private func providerOrder(preferred: ProviderChoice,
                                direction: TranslationDirection,
-                               textLength: Int) async throws -> [ProviderKind] {
-        var appleAvailable = false
-#if !NO_APPLE_TRANSLATION
-        if #available(macOS 26.0, *) {
-            appleAvailable = await AppleTranslator.isInstalled(for: direction)
-        }
-#endif
-
+                               textLength: Int,
+                               appleAvailable: Bool) async throws -> [ProviderKind] {
         switch ProviderPlan.plan(preferred: preferred,
                                  appleAvailable: appleAvailable,
                                  networkAllowed: Settings.networkTranslation,
@@ -118,18 +144,33 @@ final class Translator {
         }
     }
 
-    /// 纯函数：拼缓存键（自测直接覆盖「仅本地/联网」「LLM 配置变化」必须得到不同键）。
+    /// 纯函数：拼缓存键（自测直接覆盖各类配置变化必须得到不同键）。
     static func cacheKey(preferred: ProviderChoice,
                          direction: TranslationDirection,
                          text: String,
                          networkAllowed: Bool,
-                         llmFingerprint: String) -> String {
-        "\(preferred.rawValue)|\(direction.rawValue)|\(networkAllowed ? "net" : "local")|\(llmFingerprint)|\(text)"
+                         llmFingerprint: String,
+                         appleAvailable: Bool = true) -> String {
+        "\(preferred.rawValue)|\(direction.rawValue)|\(networkAllowed ? "net" : "local")|\(appleAvailable ? "apple" : "noapple")|\(llmFingerprint)|\(text)"
     }
 
-    /// LLM 当前配置的指纹：地址 / 模型 / 是否已保存 Key（只读非敏感标记，不读钥匙串）。
+    /// LLM 当前配置的指纹：
+    /// - endpoint 完整 URL 的 SHA-256 前缀（含端口/路径，但不落明文，路径里可能带 key）；
+    /// - 模型名、是否启用、是否有 Key 及其版本号（不读钥匙串）。
     static func llmFingerprint() -> String {
-        "\(LLMStore.hostDescription)|\(LLMStore.model)|\(LLMStore.hasSavedKey ? "key" : "nokey")"
+        "\(endpointFingerprint(LLMStore.endpoint))|\(LLMStore.model)|\(LLMStore.enabled ? "on" : "off")|\(LLMStore.hasSavedKey ? "key\(LLMStore.keyRevision)" : "nokey")"
+    }
+
+    static func endpointFingerprint(_ endpoint: String) -> String {
+        let digest = SHA256.hash(data: Data(endpoint.utf8))
+        return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 配置变更（保存 LLM 设置/语言包安装/切换仅本地）时清空进程内缓存。
+    func clearCache() {
+        cacheLock.lock()
+        cache.removeAll()
+        cacheLock.unlock()
     }
 
     private func cached(for text: String) -> TranslationResult? {
@@ -158,21 +199,33 @@ enum ProviderPlan {
     static let qualityThreshold = 400
 
     /// 给人看的「当前生效」说明：菜单、诊断、自测共用，避免设置与行为不一致。
+    /// `appleAvailable` 为 nil 时用中性描述（尚未查询语言包状态）。
     static func effectiveRoute(preferred: ProviderChoice,
                                networkAllowed: Bool,
-                               llmReady: Bool) -> String {
+                               llmReady: Bool,
+                               appleAvailable: Bool? = nil) -> String {
         if !networkAllowed {
             if preferred == .llm {
-                return "仅本地 → Apple 本地（LLM 需要联网，已禁用）"
+                return "仅本地 → 拒绝（LLM 需要联网，已禁用）"
+            }
+            if appleAvailable == false {
+                return "仅本地 → 不可用（Apple 语言包未安装）"
             }
             return "仅本地 → Apple 本地翻译"
         }
         switch preferred {
         case .auto:
             let online = llmReady ? "LLM → 腾讯 → Google → MyMemory → Apple" : "腾讯 → Google → MyMemory → Apple"
-            return "自动：短文本 → Apple 本地；长文本 → \(online)"
+            switch appleAvailable {
+            case .some(true):
+                return "自动：短文本 → Apple 本地；长文本 → \(online)"
+            case .some(false):
+                return "自动：短文本 → 在线；长文本 → \(online)"
+            case .none:
+                return "自动：短文本 → Apple 本地（未装语言包时自动改走在线）；长文本 → \(online)"
+            }
         case .apple:
-            return "指定：Apple 本地翻译（离线）"
+            return appleAvailable == false ? "指定：Apple 本地翻译（语言包未安装）" : "指定：Apple 本地翻译（离线）"
         case .llm:
             return llmReady ? "指定：LLM 翻译（联网）" : "指定：LLM（未配置 Key，翻译时会报错）"
         case .tencent:
@@ -289,8 +342,10 @@ enum ProviderKind: Equatable {
                                    direction: TranslationDirection,
                                    _ work: (String) async throws -> String) async throws -> String {
         let chunks = TextChunker.chunks(text, limit: limit)
-        guard chunks.count <= SecurityPolicy.maxChunks else {
-            throw ProviderError(message: "文本过长（\(text.count) 字），请分批翻译")
+        let allowedChunks = SecurityPolicy.allowedChunks(forTextLength: max(text.count, Settings.maxCharacters),
+                                                         chunkLimit: limit)
+        guard chunks.count <= allowedChunks else {
+            throw ProviderError(message: "文本过长（切块 \(chunks.count) 块，上限 \(allowedChunks) 块），请分批翻译")
         }
         guard chunks.count > 1 else { return try await work(text) }
         var parts: [String] = []
@@ -302,21 +357,34 @@ enum ProviderKind: Equatable {
         return Self.joinParts(parts, source: text, direction: direction)
     }
 
-    /// 拼接分块译文：中译英用空格/换行，英译中用空串，避免出现「English.Select」这种粘连。
+    /// 拼接分块译文：块间分隔符只看**前一块原始文本**是否以换行结尾；
+    /// 否则中译英补空格、英译中补空串，避免把同一句的译文从中间换行或粘连。
     static func joinParts(_ parts: [String],
                           source: String,
                           direction: TranslationDirection) -> String {
-        guard parts.count > 1 else { return parts.first ?? "" }
-        let separator: String
-        if source.contains("\n") {
-            separator = "\n"
-        } else if direction == .zhToEn {
-            separator = " "
-        } else {
-            separator = ""
+        guard parts.count > 1 else {
+            return parts.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         }
-        let cleaned = parts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        return cleaned.filter { !$0.isEmpty }.joined(separator: separator)
+        var output = ""
+        var pendingSeparator: String?
+        for raw in parts {
+            let part = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawEndsWithNewline = raw.hasSuffix("\n") || raw.hasSuffix("\r")
+            if part.isEmpty {
+                if rawEndsWithNewline { pendingSeparator = "\n" }
+                continue
+            }
+            if !output.isEmpty {
+                if let pendingSeparator {
+                    output += pendingSeparator
+                } else {
+                    output += direction == .zhToEn ? " " : ""
+                }
+            }
+            output += part
+            pendingSeparator = rawEndsWithNewline ? "\n" : nil
+        }
+        return output
     }
 
     // 腾讯翻译（transmart）免费 Web 接口，国内直连可用。
@@ -470,15 +538,27 @@ enum ProviderKind: Equatable {
         return output
     }
 
-    /// 统一的请求出口：HTTPS 断言、状态码、响应大小上限、HTML 劫持页检测。
+    /// 统一的请求出口：HTTPS 断言、流式响应上限（接收阶段超限即中止）、重定向白名单、HTML 劫持页检测。
     private static func send(_ request: URLRequest, session: URLSession) async throws -> Data {
-        guard SecurityPolicy.isHTTPS(request.url) else {
+        guard let url = request.url, SecurityPolicy.isHTTPS(url) else {
             throw ProviderError(message: "拒绝非 HTTPS 请求")
         }
-        let (data, response) = try await session.data(for: request)
-        try validate(response)
-        guard data.count <= SecurityPolicy.maxResponseBytes else {
-            throw ProviderError(message: "响应过大，已中止")
+        let data: Data
+        do {
+            data = try await SecureHTTPClient(originalURL: url, timeout: 12).fetch(request)
+        } catch let error as SecureHTTPError {
+            switch error {
+            case .httpStatus(let code):
+                throw ProviderError(message: "HTTP \(code)")
+            case .tooLarge:
+                throw ProviderError(message: "响应过大，已中止")
+            case .redirectRejected:
+                throw ProviderError(message: "拒绝不安全的重定向（只允许 HTTPS 同源）")
+            case .timedOut:
+                throw ProviderError(message: "请求超时")
+            case .transport(let message):
+                throw ProviderError(message: message)
+            }
         }
         guard !SecurityPolicy.looksLikeHTML(data) else {
             throw ProviderError(message: "响应不是预期格式（可能被网络劫持）")
@@ -494,15 +574,6 @@ enum ProviderKind: Equatable {
             .map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")" }
             .joined(separator: "&")
         return Data(encoded.utf8)
-    }
-
-    private static func validate(_ response: URLResponse) throws {
-        guard let http = response as? HTTPURLResponse else {
-            throw ProviderError(message: "网络无响应")
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            throw ProviderError(message: "HTTP \(http.statusCode)")
-        }
     }
 }
 

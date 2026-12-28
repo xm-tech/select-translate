@@ -4,3 +4,11 @@ dist/
 .DS_Store
 SelectTranslate-*.zip
 SelectTranslate-*.zip.sha256
+
+# 签名私钥/证书绝不入库（旧版本曾放在仓库内 .signing/）
+.signing/
+signing/
+*.pem
+*.p12
+*.keychain-db
+*.key

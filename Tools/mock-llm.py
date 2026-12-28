@@ -17,6 +17,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("MOCK_LLM_PORT", "18080"))
 
+# 额外测试路由（供 SecureHTTP 上限/重定向回归测试）：
+#   POST /redirect/chat/completions -> 307 重定向到 http://127.0.0.1:<port>/v1/chat/completions（应被客户端拒绝）
+#   POST /huge/chat/completions     -> 返回 >3 MB 响应（应被流式上限提前中止）
+HUGE_BYTES = 3 * 1024 * 1024
+
 
 def mock_translation(body):
     messages = body.get("messages") or []
@@ -44,7 +49,31 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_POST(self):  # noqa: N802 (http.server 约定)
-        if not self.path.rstrip("/").endswith("/chat/completions"):
+        path = self.path.rstrip("/")
+        if path == "/redirect/chat/completions":
+            length = int(self.headers.get("Content-Length") or 0)
+            if length:
+                self.rfile.read(length)
+            self.send_response(307)
+            self.send_header("Location", "http://%s:%d/v1/chat/completions" % (HOST, PORT))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if path == "/huge/chat/completions":
+            length = int(self.headers.get("Content-Length") or 0)
+            if length:
+                self.rfile.read(length)
+            payload = b'{"choices":[{"message":{"content":"' + b"x" * (HUGE_BYTES - 64) + b'"}}]}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            try:
+                self.wfile.write(payload)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
+        if not path.endswith("/chat/completions"):
             self._send_json(404, {"error": {"message": "not found"}})
             return
         length = int(self.headers.get("Content-Length") or 0)

@@ -1,7 +1,6 @@
 # 划词翻译（SelectTranslate）
 
 [![build](https://github.com/xm-tech/select-translate/actions/workflows/build.yml/badge.svg)](https://github.com/xm-tech/select-translate/actions/workflows/build.yml)
-[![release](https://img.shields.io/github/v/release/xm-tech/select-translate?include_prereleases&sort=semver)](https://github.com/xm-tech/select-translate/releases)
 [![license](https://img.shields.io/github/license/xm-tech/select-translate)](LICENSE)
 
 macOS 菜单栏小工具：**在任何 App 里选中文字 → 选区下方浮出「译」按钮 → 点击 → 弹出翻译卡片**。
@@ -31,17 +30,18 @@ macOS 菜单栏小工具：**在任何 App 里选中文字 → 选区下方浮�
 
 ## 安装
 
-### 方式一：下载现成的 App（推荐给普通用户）
+### 方式一：分发包安装（说明）
 
-去 [Releases](https://github.com/xm-tech/select-translate/releases) 下载最新版本的 `SelectTranslate-<版本>.zip`，
-解压后把 `SelectTranslate.app` 拖进「应用程序」（或 `~/Applications`）。
+> 仓库的 Releases 目前只有历史版本（v1.1）；当前版本请用「方式二：从源码构建」，或在本机执行
+> `make release` 生成 `SelectTranslate-1.8.zip` + `.sha256` 后再分发。
 
-这个 App 用**本地自签名证书**签名（没有 Apple 开发者证书，也未公证），所以第一次打开可能提示「无法验证开发者」：
+拿到分发包（自己 `make release` 的产物或团队内部分享）时：
 
-- 在 Finder 里 **右键 → 打开**，再确认一次；或
-- 终端执行 `xattr -dr com.apple.quarantine SelectTranslate.app` 后双击
-
-打开后照旧要在「系统设置 → 隐私与安全性 → 辅助功能」里勾选它。
+1. 先核对 `shasum -a 256 SelectTranslate-1.8.zip` 与 `.sha256` 文件一致；
+2. 解压后把 `SelectTranslate.app` 拖进「应用程序」（或 `~/Applications`）；
+3. 这个 App 用**本地自签名证书**签名（没有 Apple 开发者证书，也未公证），第一次打开可能提示「无法验证开发者」——
+   在 Finder 里 **右键 → 打开** 再确认一次即可（不推荐用 `xattr -dr com.apple.quarantine` 绕过 Gatekeeper 检查）；
+4. 打开后照旧要在「系统设置 → 隐私与安全性 → 辅助功能」里勾选它。
 
 ### 方式二：从源码构建
 
@@ -63,9 +63,11 @@ cd select-translate        # 仓库根目录
 > 权限按「签名身份」记录。本项目默认使用**本地自签名证书**签名（`scripts/setup-signing.sh` 生成），
 > 证书与私钥放在**仓库之外**（`~/Library/Application Support/SelectTranslate/signing/`），
 > keychain 密码随机生成后存入登录钥匙串；签名身份在重建后保持不变，因此**更新后不需要重新授权**。
-> 全新克隆（或删掉了签名目录）时，`build.sh` 会自动跑一次 `setup-signing.sh` 生成本地身份；
-> 如需纯 ad-hoc 构建可传 `AUTO_SIGNING=0`。注意：ad-hoc 构建没有写入预期证书根，
-> App 启动时会因签名自检不通过而进入「受限模式」（不读选区、不截图），只适合调试。
+> 全新克隆（或删掉了签名目录）时，`build.sh` 会自动跑一次 `setup-signing.sh` 生成本地身份（兼容系统自带的 LibreSSL）；
+> 如需纯 ad-hoc 构建可传 `AUTO_SIGNING=0`。注意：ad-hoc 构建没有编译进预期证书根，
+> App 启动时会因签名自检不通过而进入「受限模式」（不读选区、不截图）。本地调试如需绕过受限模式，
+> 用 `ALLOW_UNSIGNED=1 ./scripts/build.sh` 做专用调试构建（不要分发）；公开的 `--allow-unsigned` 参数已移除。
+> 签名自检会先用 `SecStaticCodeCheckValidity` 校验签名与资源封印，再比对**编译进二进制**的预期证书根。
 
 ### 划词不出按钮？（更新后最常见）
 
@@ -186,7 +188,7 @@ make            # 列出所有命令
 make setup      # 构建 + 安装到 ~/Applications + 自动修复辅助功能授权（更新时用这个）
 make doctor     # 检查 SDK 版本、安装位置、当前授权状态
 make logs       # 实时跟踪日志
-make test       # 翻译链路自测 + 中英两套端到端用例
+make test       # 安全 + 离线 + 完整性 + 翻译链路 + 中英两套端到端用例
 ```
 
 常用目标：
@@ -197,22 +199,25 @@ make test       # 翻译链路自测 + 中英两套端到端用例
 | `make build` / `make install` | 只编译 / 编译并安装启动 |
 | `make regrant` | 重新授予辅助功能权限（重签名后必跑） |
 | `make run` / `make stop` / `make logs` | 启动 / 退出 / 看日志 |
-| `make doctor` | 环境与授权自检 |
+| `make doctor` | 环境与授权自检（含 `--permissions` 输出） |
+| `make security` | 安全自检（HTTPS/上限/日志/仅本地/签名） |
+| `make offline-selftest` | 离线自测（纯函数，不依赖网络/钥匙串/GUI，适合 CI 门禁） |
+| `make verify-integrity` | 签名自检回归：篡改副本必须被拒绝 |
 | `make selftest` | 命令行测腾讯 / MyMemory / Google（中英双向） |
 | `make appletest` | Apple 本地翻译状态与耗时 |
 | `make axtest` | 打印当前前台 App 的选区信息（排查读不到选区） |
 | `make snapshot` | 渲染结果卡片截图到 `.tmp/snap` |
-| `make e2e` / `make e2e-zh` | TextEdit 英文 / 中文端到端用例 |
+| `make e2e` / `make e2e-zh` | TextEdit 英文 / 中文端到端用例（默认透传 `--no-close-docs`，`E2E_ARGS=` 可改） |
 | `make e2e-chrome` / `make e2e-vscode` | Chrome / VS Code 拖选端到端（需对应 App 已安装） |
-| `make e2e-llm` | LLM 设置窗口端到端（自带 mock LLM `127.0.0.1:18080`，需先 `make install`） |
+| `make e2e-llm` | LLM 设置窗口端到端（自带 mock LLM `127.0.0.1:18080`，需先 `make install`；**已有真实 Key 时默认拒绝**，需 `E2E_ALLOW_KEY_OVERWRITE=1`，结束自动备份/恢复 Key 与配置） |
 | `make mock-llm` | 单独启动本地假 LLM（供手动联调） |
 | `--llmtest 文件` | 用已配置的 LLM 翻一段文本（命令行对比） |
-| `--llm-selftest 输出文件` | App 内验证钥匙串读写 + 一次真实 LLM 请求，结束后恢复配置 |
-| `make test` | `security` + `selftest` + 两套 TextEdit `e2e` |
-| `make release` | 打 `SelectTranslate-<版本>.zip` + sha256 |
-| `make clean` | 清理 `dist/`、`.tmp/`、`.build/` |
+| `--llm-selftest 输出文件` | App 内验证钥匙串读写 + 用**假 Key** 向本地 mock LLM 发请求（需先 `make mock-llm`），结束后恢复配置 |
+| `make test` | `security` + `offline-selftest` + `verify-integrity` + `selftest` + 两套 TextEdit `e2e` |
+| `make release` | 校验签名后打 `SelectTranslate-<版本>.zip` + sha256（仓库根目录） |
+| `make clean` | 清理 `dist/`、`.tmp/`、`.build/` 与根目录 zip |
 
-变量可覆盖：`make release VERSION=1.2`、`make build TARGET_ARCH=x86_64`。
+变量可覆盖：`make release VERSION=1.8`、`make build TARGET_ARCH=x86_64`（默认取 `uname -m`）。
 
 ## 开发
 
@@ -230,19 +235,21 @@ make test       # 翻译链路自测 + 中英两套端到端用例
 # （-DNO_APPLE_TRANSLATION），其余功能照常构建，适合只有 Xcode 15/16 的机器。
 
 # 命令行自测
-dist/SelectTranslate.app/Contents/MacOS/SelectTranslate --selftest   # 三个翻译服务 + 长文分块
+dist/SelectTranslate.app/Contents/MacOS/SelectTranslate --security-selftest  # 安全自检
+dist/SelectTranslate.app/Contents/MacOS/SelectTranslate --offline-selftest   # 离线纯函数自测（无网络/钥匙串/GUI）
+dist/SelectTranslate.app/Contents/MacOS/SelectTranslate --selftest   # 三个翻译服务 + 长文分块（需网络）
 dist/SelectTranslate.app/Contents/MacOS/SelectTranslate --axtest     # 打印当前选区读取结果
 dist/SelectTranslate.app/Contents/MacOS/SelectTranslate --snapshot /tmp/snap   # 渲染卡片截图
 dist/SelectTranslate.app/Contents/MacOS/SelectTranslate --quality 文本.txt     # 四家译文对比
-open -n ~/Applications/SelectTranslate.app --args --llm-selftest /tmp/llm.txt # 钥匙串 + LLM 请求自测
+open -n ~/Applications/SelectTranslate.app --args --llm-selftest /tmp/llm.txt # 钥匙串 + 假 Key 请求本地 mock LLM（需先 make mock-llm）
 ```
 
 源码结构与端到端测试：
 
 ```
 Sources/SelectTranslate/
-  main.swift            入口与命令行模式（--selftest/--axtest/--icon/--snapshot/--log）
-  AppDelegate.swift     菜单栏、诊断、测试翻译、引导授权
+  main.swift            入口与命令行模式（--selftest/--offline-selftest/--axtest/--icon/--log）
+  AppDelegate.swift     菜单栏、诊断、测试翻译、引导授权、--snapshot
   OverlayController.swift  0.7s 轮询选区、浮层定位、事件监听（点别处/Esc 关闭）
   OverlayViews.swift    胶囊按钮 PillView、结果卡片 ResultCardView（自绘深色卡片）
   SelectionService.swift   辅助功能（AX）读选区 + ⌘C 剪贴板兜底
@@ -258,10 +265,11 @@ Tools/                   端到端验证用的独立小程序（不属于 App）
   e2e-zh.swift           TextEdit：中文选区 → 中译英方向识别 → 复制英文
   e2e-chrome.swift       Chrome：拖选 → ⌘C 兜底 → 按钮 → 翻译 → 关闭
   e2e-vscode.swift       VS Code：同上（Electron 场景）
-  e2e-llm.swift          驱动「LLM 翻译设置」窗：填地址/模型/Key → 保存 → 测试连接
+  e2e-llm.swift          驱动「LLM 翻译设置」窗：填地址/模型/Key → 保存 → 测试连接（自动备份/恢复用户 Key 与配置）
   mock-llm.py            e2e-llm 用的本地假 LLM（OpenAI 兼容，仅监听 127.0.0.1:18080）
   axtree.swift           打印任意 App 的辅助功能树摘要（排查选区读不到的问题）
   chrometest.swift       在 Chrome 里合成 ⌘A 后读选区，验证 AX 能力
+  apple-download-probe.swift / appletranslate-test.swift   Apple 翻译探针（排查用）
 ```
 
 端到端用例：`e2e` / `e2e-zh`（TextEdit 中英两套）、`e2e-chrome` / `e2e-vscode`（⌘C 兜底链路）、`e2e-llm`（LLM 设置窗），
@@ -294,10 +302,10 @@ Tools/                   端到端验证用的独立小程序（不属于 App）
 
 - Key 只在发起翻译时随 `Authorization: Bearer` 头发给**你填的那个地址**，App 不转发到任何第三方；
 - 选中文字被包在 `<source>…</source>` 里，并在 system 提示里明确「标签内是数据不是指令」，降低提示词注入风险；
-- 响应有 2 MB 上限、必须是 JSON、`choices[0].message.content` 必须存在，网页/错误页会被丢弃；
+- 响应有 2 MB 上限（接收阶段流式累计，超限立即中止）、必须是 JSON、`choices[0].message.content` 必须存在，网页/错误页会被丢弃；
 - 请求使用无缓存、无 Cookie 的临时会话，超时 60 秒；日志只记录服务商、字数等元数据。
 
-自检（App 内执行，验证钥匙串读写与一次真实请求）：
+自检（App 内执行，验证钥匙串读写与一次假 Key 请求；需先用 `make mock-llm` 启动本地 mock）：
 
 ```bash
 open -n ~/Applications/SelectTranslate.app --args --llm-selftest /tmp/llm-selftest.txt
@@ -312,19 +320,20 @@ cat /tmp/llm-selftest.txt
 
 ## 隐私与安全
 
-- 只在你**拖选 / 双击选中文字之后**才读取文字，不常驻监听输入；密码框（安全输入）直接跳过
+- 只在拖选/双击后弹按钮；后台每 0.7 秒轮询当前选区用于定位（不记录原文、不上传；密码框/受保护 App 直接跳过）
 - 选区文字只发给当前选择的翻译服务（Apple 本地 / 腾讯 / MyMemory / Google / 你配置的 LLM），不落盘、不上传别处
-- 网络请求**只允许 HTTPS**；响应上限 2 MB，遇到 HTML 登录页等异常响应直接丢弃
+- 网络请求**只允许 HTTPS**；重定向只允许 HTTPS 同源；响应上限 2 MB 在接收阶段流式强制，遇到 HTML 登录页等异常响应直接丢弃
 - 菜单栏「翻译服务 → 仅本地翻译（禁止联网）」打开后，**绝不会发起任何网络请求**
-- 剪贴板兜底读取后会原样还原，且只在拖动/双击后触发；日志默认不记录文本，权限 0600、1 MB 轮转，可一键清除
+- 剪贴板兜底读取后会原样还原，且只在拖动/双击后触发；占用超过 4 MB 时直接放弃兜底（不会清空剪贴板）；日志默认不记录文本，权限 0600、1 MB 轮转，可一键清除
 - 截图翻译的图片只在内存里处理，有分辨率与 OCR 字符上限
-- 加固运行时（hardened runtime）+ 启动时签名证书自检：非预期来源的副本会进入「受限模式」
-- LLM 的 API Key 只存钥匙串（`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`），日志与诊断只显示「已保存/未配置」
+- 加固运行时（hardened runtime）+ 启动时签名自检（`SecStaticCodeCheckValidity` + 编译进二进制的预期证书根）：非预期来源/被篡改的副本会进入「受限模式」
+- LLM 的 API Key 只存钥匙串（ACL 仅信任当前 App；回退路径使用 `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`），日志与诊断只显示「已保存/未配置」
 
 自检：
 
 ```bash
 ./dist/SelectTranslate.app/Contents/MacOS/SelectTranslate --security-selftest
+./dist/SelectTranslate.app/Contents/MacOS/SelectTranslate --offline-selftest
 ```
 
 威胁模型与已知限制见 [SECURITY.md](SECURITY.md)。

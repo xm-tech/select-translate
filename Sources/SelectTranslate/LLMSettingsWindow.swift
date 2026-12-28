@@ -179,6 +179,7 @@ final class LLMSettingsWindowController: NSObject, NSWindowDelegate {
             ? "已保存：\(LLMStore.hostDescription) · \(LLMStore.model)（Key 在钥匙串）"
             : "已保存地址，但还没有 API Key"
         keyField.placeholderString = LLMStore.hasKey ? "已保存（留空表示不修改）" : "粘贴 API Key"
+        Translator.shared.clearCache()
     }
 
     @objc private func clearKeyTapped() {
@@ -188,6 +189,7 @@ final class LLMSettingsWindowController: NSObject, NSWindowDelegate {
         keyField.placeholderString = "粘贴 API Key"
         enabledSwitch.state = .off
         LLMStore.enabled = false
+        Translator.shared.clearCache()
     }
 
     @objc private func testTapped() {
@@ -198,7 +200,7 @@ final class LLMSettingsWindowController: NSObject, NSWindowDelegate {
         Task { [weak self] in
             let started = Date()
             do {
-                let output = try await LLMTranslator.translate("Hello, world.", direction: .enToZh)
+                let output = try await LLMTranslator.translate("Hello, world.", direction: .enToZh, requireEnabled: false)
                 let ms = Int(Date().timeIntervalSince(started) * 1000)
                 DispatchQueue.main.async {
                     self?.statusLabel.textColor = .systemGreen

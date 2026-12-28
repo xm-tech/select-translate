@@ -82,76 +82,169 @@ func fill(_ field: AXUIElement, with text: String) {
 let appPath = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : NSString(string: "~/Applications/SelectTranslate.app").expandingTildeInPath
 let bundleID = "com.maxion.selecttranslate"
 
-// 先退出旧实例，确保带参数重启
-NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).forEach { $0.terminate() }
-usleep(600_000)
-
-let task = Process()
-task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-task.arguments = ["-n", appPath, "--args", "--llm-settings"]
-try? task.run()
-task.waitUntilExit()
-usleep(2_500_000)
-
-guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else {
-    print("FAIL 没有启动 App"); exit(1)
+func appBinaryPath(_ appPath: String) -> String {
+    appPath.hasSuffix("/") ? appPath + "Contents/MacOS/SelectTranslate" : appPath + "/Contents/MacOS/SelectTranslate"
 }
-app.activate(options: [.activateAllWindows])
-let pid = app.processIdentifier
-print("被测试 App pid=\(pid)")
 
-var window: AXUIElement?
-for _ in 0..<20 {
-    window = findWindow(pid, title: "LLM 翻译设置")
-    if window != nil { break }
-    usleep(300_000)
+func runAppCLI(_ args: [String]) -> (Int32, String) {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: appBinaryPath(appPath))
+    process.arguments = args
+    let pipe = Pipe()
+    process.standardOutput = pipe
+    process.standardError = pipe
+    do { try process.run() } catch { return (1, "FAIL \(error)") }
+    process.waitUntilExit()
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    let output = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return (process.terminationStatus, output)
 }
-guard let window else { print("FAIL 没找到 LLM 翻译设置窗口"); exit(1) }
-print("  ✅ 设置窗口已打开")
 
-var fields = collect(window, role: kAXTextFieldRole)
-var secureFields = collect(window, role: "AXSecureTextField")
-print("  文本框=\(fields.count) 安全框=\(secureFields.count)")
-guard fields.count >= 2, secureFields.count >= 1 else { print("FAIL 控件数量不对"); exit(1) }
+/// 读取/恢复被测 App 的 LLM 配置（UserDefaults suite = App bundle id）。
+struct LLMConfigSnapshot {
+    static let keys = ["llmPreset", "llmEndpoint", "llmModel", "llmEnabled", "llmHasKey"]
+    let defaults: UserDefaults
+    let values: [String: Any]
 
-fill(fields[0], with: "http://127.0.0.1:18080/v1")
-fill(fields[1], with: "test-model")
-fill(secureFields[0], with: "sk-test-123456")
-usleep(200_000)
+    init() {
+        let store = UserDefaults(suiteName: bundleID) ?? .standard
+        defaults = store
+        var snapshot: [String: Any] = [:]
+        for key in Self.keys {
+            if let value = store.object(forKey: key) { snapshot[key] = value }
+        }
+        values = snapshot
+    }
 
-let buttons = collect(window, role: kAXButtonRole)
-func button(_ title: String) -> AXUIElement? {
-    buttons.first { (axString($0, kAXTitleAttribute) ?? "").contains(title) }
-}
-guard let save = button("保存") else { print("FAIL 没找到保存按钮"); exit(1) }
-_ = press(save)
-usleep(700_000)
-
-var status = ""
-let labels = collect(window, role: kAXStaticTextRole)
-for label in labels {
-    let value = axString(label, kAXValueAttribute) ?? ""
-    if value.contains("已保存") || value.contains("不合法") || value.contains("尚未配置") {
-        status = value
-        break
+    func restore() {
+        for key in Self.keys {
+            if let value = values[key] {
+                defaults.set(value, forKey: key)
+            } else {
+                defaults.removeObject(forKey: key)
+            }
+        }
+        defaults.synchronize()
     }
 }
-print("保存后状态：\(status)")
-guard status.contains("已保存") else { print("FAIL 保存失败"); exit(1) }
-print("  ✅ 地址/模型/Key 已保存（Key 进钥匙串）")
 
-guard let test = button("测试连接") else { print("FAIL 没找到测试按钮"); exit(1) }
-_ = press(test)
+func stopRunningApp() {
+    NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).forEach { $0.terminate() }
+    usleep(600_000)
+}
 
-var outcome = ""
-for _ in 0..<40 {
-    usleep(250_000)
-    for label in collect(window, role: kAXStaticTextRole) {
+func run() -> Int32 {
+    guard FileManager.default.isExecutableFile(atPath: appBinaryPath(appPath)) else {
+        print("FAIL 找不到 \(appBinaryPath(appPath))，请先 make install")
+        return 1
+    }
+
+    // 先保护用户已有的真实 Key：默认拒绝运行，显式允许时先备份到独立钥匙串账户，结束恢复。
+    let snapshot = LLMConfigSnapshot()
+    let hadSavedKey = snapshot.defaults.bool(forKey: "llmHasKey")
+    let allowOverwrite = ProcessInfo.processInfo.environment["E2E_ALLOW_KEY_OVERWRITE"] == "1"
+    if hadSavedKey && !allowOverwrite {
+        print("REFUSE 检测到已保存的真实 LLM API Key：e2e-llm 会临时改写 Key 与 LLM 配置。")
+        print("       确认风险后运行：E2E_ALLOW_KEY_OVERWRITE=1 make e2e-llm（结束会自动恢复）")
+        return 2
+    }
+    if hadSavedKey {
+        let (code, output) = runAppCLI(["--llm-key-backup"])
+        print("Key 备份：\(output)")
+        guard code == 0, output.contains("backup=OK") else {
+            print("FAIL 无法备份现有 Key，已中止（不会覆盖）")
+            return 1
+        }
+    }
+
+    var cleaned = false
+    func cleanup() {
+        guard !cleaned else { return }
+        cleaned = true
+        stopRunningApp()
+        let (code, output) = runAppCLI(["--llm-key-restore"])
+        print("Key 恢复：\(output)（exit \(code)）")
+        if hadSavedKey && (code != 0 || !output.contains("restore=OK")) {
+            print("WARN 未能自动恢复原 Key，请在「LLM 翻译设置」里重新填写")
+        }
+        snapshot.restore()
+        print("LLM 配置已恢复")
+    }
+    defer { cleanup() }
+
+    // 先退出旧实例，确保带参数重启
+    stopRunningApp()
+
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    task.arguments = ["-n", appPath, "--args", "--llm-settings"]
+    try? task.run()
+    task.waitUntilExit()
+    usleep(2_500_000)
+
+    guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else {
+        print("FAIL 没有启动 App"); return 1
+    }
+    app.activate(options: [.activateAllWindows])
+    let pid = app.processIdentifier
+    print("被测试 App pid=\(pid)")
+
+    var window: AXUIElement?
+    for _ in 0..<20 {
+        window = findWindow(pid, title: "LLM 翻译设置")
+        if window != nil { break }
+        usleep(300_000)
+    }
+    guard let window else { print("FAIL 没找到 LLM 翻译设置窗口"); return 1 }
+    print("  ✅ 设置窗口已打开")
+
+    var fields = collect(window, role: kAXTextFieldRole)
+    var secureFields = collect(window, role: "AXSecureTextField")
+    print("  文本框=\(fields.count) 安全框=\(secureFields.count)")
+    guard fields.count >= 2, secureFields.count >= 1 else { print("FAIL 控件数量不对"); return 1 }
+
+    fill(fields[0], with: "http://127.0.0.1:18080/v1")
+    fill(fields[1], with: "test-model")
+    fill(secureFields[0], with: "sk-test-123456")
+    usleep(200_000)
+
+    let buttons = collect(window, role: kAXButtonRole)
+    func button(_ title: String) -> AXUIElement? {
+        buttons.first { (axString($0, kAXTitleAttribute) ?? "").contains(title) }
+    }
+    guard let save = button("保存") else { print("FAIL 没找到保存按钮"); return 1 }
+    _ = press(save)
+    usleep(700_000)
+
+    var status = ""
+    let labels = collect(window, role: kAXStaticTextRole)
+    for label in labels {
         let value = axString(label, kAXValueAttribute) ?? ""
-        if value.contains("测试成功") || value.contains("测试失败") { outcome = value }
+        if value.contains("已保存") || value.contains("不合法") || value.contains("尚未配置") {
+            status = value
+            break
+        }
     }
-    if !outcome.isEmpty { break }
+    print("保存后状态：\(status)")
+    guard status.contains("已保存") else { print("FAIL 保存失败"); return 1 }
+    print("  ✅ 地址/模型/Key 已保存（Key 进钥匙串）")
+
+    guard let test = button("测试连接") else { print("FAIL 没找到测试按钮"); return 1 }
+    _ = press(test)
+
+    var outcome = ""
+    for _ in 0..<40 {
+        usleep(250_000)
+        for label in collect(window, role: kAXStaticTextRole) {
+            let value = axString(label, kAXValueAttribute) ?? ""
+            if value.contains("测试成功") || value.contains("测试失败") { outcome = value }
+        }
+        if !outcome.isEmpty { break }
+    }
+    print("测试结果：\(outcome)")
+    guard outcome.contains("测试成功") else { print("FAIL 连接测试失败"); return 1 }
+    print("  ✅ 经钥匙串 Key 访问本地 LLM 服务成功")
+    return 0
 }
-print("测试结果：\(outcome)")
-guard outcome.contains("测试成功") else { print("FAIL 连接测试失败"); exit(1) }
-print("  ✅ 经钥匙串 Key 访问本地 LLM 服务成功")
+
+exit(run())

@@ -8,7 +8,21 @@ import Foundation
 /// - `Settings.diagnosticLogging` 关闭后不再写 info（error 仍写，排障必需）。
 enum Log {
     private static let queue = DispatchQueue(label: "com.maxion.selecttranslate.log")
-    private static var fileURL: URL?
+    private static let stateLock = NSLock()
+    private static var _fileURL: URL?
+    /// 跨线程访问（主线程 configure / 后台队列 write）用锁保护。
+    private static var fileURL: URL? {
+        get {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return _fileURL
+        }
+        set {
+            stateLock.lock()
+            _fileURL = newValue
+            stateLock.unlock()
+        }
+    }
     private static let maxBytes = 1_000_000
 
     static func configure(path: String?) {
@@ -20,14 +34,24 @@ enum Log {
     }
 
     static func configureDefault() {
-        guard fileURL == nil else { return }
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard _fileURL == nil else { return }
         let base = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Logs", isDirectory: true)
-        fileURL = base.appendingPathComponent("SelectTranslate.log")
+        _fileURL = base.appendingPathComponent("SelectTranslate.log")
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
     }
 
     static var path: String? { fileURL?.path }
+
+    /// 日志文件实际权限（八进制字符串），供诊断如实展示。
+    static var permissionsOctal: String {
+        guard let path = fileURL?.path,
+              let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              let perms = attrs[.posixPermissions] as? NSNumber else { return "无文件" }
+        return String(format: "%04o", perms.intValue)
+    }
 
     static var sizeBytes: Int {
         guard let path = fileURL?.path,
@@ -54,6 +78,11 @@ enum Log {
         }
     }
 
+    /// 等待队列中的日志落盘（自测 / 退出前使用，替代固定 sleep）。
+    static func flush() {
+        queue.sync {}
+    }
+
     private static func write(_ message: String) {
         queue.async {
             configureDefault()
@@ -68,7 +97,8 @@ enum Log {
                 handle.write(data)
                 try? handle.close()
             } else {
-                FileManager.default.createFile(atPath: url.path, contents: data)
+                FileManager.default.createFile(atPath: url.path, contents: data,
+                                               attributes: [.posixPermissions: 0o600])
             }
             // 无论新建还是续写，都收敛到 0600：只有本用户可读。
             try? FileManager.default.setAttributes([.posixPermissions: 0o600],

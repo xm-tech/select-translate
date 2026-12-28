@@ -19,6 +19,7 @@
 # 兼容旧版本：如果项目里还有 .signing/，脚本会把它迁移到新位置并改用随机密码，
 # 证书本身不变，App 身份不变，系统授权继续有效。
 set -euo pipefail
+umask 077
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SIGN_DIR="${SIGNING_DIR:-$HOME/Library/Application Support/SelectTranslate/signing}"
@@ -60,17 +61,41 @@ else
     echo "==> 已生成随机 keychain 密码，并存入登录钥匙串（${PASS_SERVICE}）"
 fi
 
-if [[ ! -f "$SIGN_DIR/cert.pem" ]]; then
+if [[ ! -f "$SIGN_DIR/cert.pem" || ! -f "$SIGN_DIR/identity.p12" ]]; then
     echo "==> 生成自签名证书"
+    # 清掉半成品，保证失败后重跑可自愈
+    rm -f "$SIGN_DIR/cert.pem" "$SIGN_DIR/key.pem" "$SIGN_DIR/identity.p12"
+    # 用临时配置文件写扩展，避免依赖 OpenSSL 3 的 -addext（系统自带 LibreSSL 不一定支持）
+    EXT_CNF="$(mktemp "${TMPDIR:-/tmp}/st-req.XXXXXX")"
+    cat > "$EXT_CNF" <<EOF
+[req]
+distinguished_name = dn
+x509_extensions = v3_req
+prompt = no
+
+[dn]
+CN = $CERT_NAME
+O = SelectTranslate Local
+
+[v3_req]
+keyUsage = critical,digitalSignature
+extendedKeyUsage = critical,codeSigning
+EOF
     openssl req -x509 -newkey rsa:2048 \
         -keyout "$SIGN_DIR/key.pem" -out "$SIGN_DIR/cert.pem" \
-        -days 3650 -nodes -subj "/CN=$CERT_NAME/O=SelectTranslate Local" \
-        -addext "keyUsage=critical,digitalSignature" \
-        -addext "extendedKeyUsage=critical,codeSigning" 2>/dev/null
-    # macOS 的 security import 只认传统 PBE 的 p12
-    openssl pkcs12 -export -legacy \
-        -out "$SIGN_DIR/identity.p12" -inkey "$SIGN_DIR/key.pem" -in "$SIGN_DIR/cert.pem" \
-        -passout pass:"$KC_PASS" -name "$CERT_NAME" 2>/dev/null
+        -days 3650 -nodes -config "$EXT_CNF"
+    rm -f "$EXT_CNF"
+    # macOS 的 security import 只认传统 PBE 的 p12：OpenSSL 3 需要 -legacy，LibreSSL 默认即可。
+    P12_HELP="$(openssl pkcs12 -help 2>&1 || true)"
+    if printf '%s\n' "$P12_HELP" | grep -q -- '-legacy'; then
+        KC_PASS="$KC_PASS" openssl pkcs12 -export -legacy \
+            -out "$SIGN_DIR/identity.p12" -inkey "$SIGN_DIR/key.pem" -in "$SIGN_DIR/cert.pem" \
+            -passout env:KC_PASS -name "$CERT_NAME"
+    else
+        KC_PASS="$KC_PASS" openssl pkcs12 -export \
+            -out "$SIGN_DIR/identity.p12" -inkey "$SIGN_DIR/key.pem" -in "$SIGN_DIR/cert.pem" \
+            -passout env:KC_PASS -name "$CERT_NAME"
+    fi
 fi
 chmod 600 "$SIGN_DIR"/* 2>/dev/null || true
 

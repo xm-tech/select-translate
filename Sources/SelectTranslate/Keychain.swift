@@ -16,14 +16,28 @@ enum Keychain {
     static let currentService = "com.maxion.selecttranslate.llm.v2"
     static let legacyServices = ["com.maxion.selecttranslate.llm"]
 
+    private static let stateLock = NSLock()
+    private static var _lastStatus: OSStatus = errSecSuccess
+    private static var _readCount = 0
+
     /// 最近一次操作的 OSStatus，仅用于诊断输出。
-    private(set) static var lastStatus: OSStatus = errSecSuccess
+    static var lastStatus: OSStatus {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return _lastStatus
+    }
 
     /// 测试用：累计读取次数，用来断言「打开菜单/诊断不会读钥匙串」。
-    private(set) static var readCount = 0
+    static var readCount: Int {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return _readCount
+    }
 
     static func resetReadCountForTesting() {
-        readCount = 0
+        stateLock.lock()
+        _readCount = 0
+        stateLock.unlock()
     }
 
     private static func baseQuery(service: String, account: String) -> [String: Any] {
@@ -38,13 +52,17 @@ enum Keychain {
 
     /// 读取。只有调用方明确需要 Key 时才应该调用（保存后的翻译、测试连接）。
     static func read(account: String, service: String = currentService) -> KeychainRead {
-        readCount += 1
+        stateLock.lock()
+        _readCount += 1
+        stateLock.unlock()
         var attributes = baseQuery(service: service, account: account)
         attributes[kSecReturnData as String] = true
         attributes[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
         let status = SecItemCopyMatching(attributes as CFDictionary, &item)
-        lastStatus = status
+        stateLock.lock()
+        _lastStatus = status
+        stateLock.unlock()
         switch status {
         case errSecSuccess:
             guard let data = item as? Data, let text = String(data: data, encoding: .utf8) else {
@@ -83,7 +101,9 @@ enum Keychain {
             attributes[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
             status = SecItemAdd(attributes as CFDictionary, nil)
         }
-        lastStatus = status
+        stateLock.lock()
+        _lastStatus = status
+        stateLock.unlock()
         return status
     }
 
@@ -111,6 +131,8 @@ enum Keychain {
     /// 新代码已经不再读取旧 service，留着不影响安全性，也不会再弹框。
     static func clearAll(account: String) {
         SecItemDelete(baseQuery(service: currentService, account: account) as CFDictionary)
-        lastStatus = errSecSuccess
+        stateLock.lock()
+        _lastStatus = errSecSuccess
+        stateLock.unlock()
     }
 }

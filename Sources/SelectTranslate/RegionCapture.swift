@@ -28,6 +28,15 @@ final class RegionCaptureController {
             windows.append(window)
             window.makeKeyAndOrderFront(nil)
         }
+        guard !windows.isEmpty else {
+            // 无屏环境（锁屏/显示服务异常）：必须复位，否则截图翻译会永久卡在 active。
+            active = false
+            self.completion = nil
+            previousApp = nil
+            NSCursor.pop()
+            Log.info("region capture aborted: no screens")
+            return
+        }
         windows.first?.makeKey()
         Log.info("region capture begin screens=\(windows.count)")
     }

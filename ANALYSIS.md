@@ -16,10 +16,10 @@
 | 类型 | macOS 菜单栏 App（LSUIElement，无 Dock 图标），原生 AppKit |
 | 语言/构建 | Swift 5 模式，**不使用 Xcode/SwiftPM**，`scripts/build.sh` 直接 `swiftc` + 手工组装 `.app` |
 | 最低系统 | macOS 13；Apple 本地翻译需 macOS 26+（SDK<26 自动 `-DNO_APPLE_TRANSLATION`） |
-| 体积 | Sources 5063 行 / 21 文件；Tools 1558 行 / 9 文件；README 326 行；SECURITY 86 行 |
-| 签名 | 本地自签名证书（仓库外 keychain）+ hardened runtime；证书根哈希写入 Info.plist 供启动自检 |
-| 分发 | dist/SelectTranslate.app、`SelectTranslate-<v>.zip` + sha256；CI 仅 macos-15-intel 交叉编译验证 |
-| 历史 | 10 个提交，2026-11-22 ~ 2026-12-10，版本 1.1 → 1.7 |
+| 体积 | Sources 6036 行 / 22 文件；Tools 1707 行 / 9 文件（另有 mock-llm.py）；README 345 行；SECURITY 91 行（2026-12-29 修订后统计） |
+| 签名 | 本地自签名证书（仓库外 keychain）+ hardened runtime；预期证书根编译进二进制（`BuildTrust`），启动时 `SecStaticCodeCheckValidity` + 证书根/identifier 校验；Info.plist 的 `STExpectedCertRoot` 仅作诊断 |
+| 分发 | dist/SelectTranslate.app、`SelectTranslate-<v>.zip` + sha256（`scripts/package.sh` 校验签名后输出到仓库根）；CI 仅 macos-15-intel 交叉编译验证 |
+| 历史 | 24 个提交，2026-11-22 ~ 2026-12-28（评审基线 e0f733b，版本 1.7）；第四轮修复后版本 1.8 |
 
 ## 3. 架构与模块地图
 
@@ -250,3 +250,38 @@ git show 3a971bc --stat          # 核实 AppleTranslator 未改动
 截图 `.tmp/e2e-zh-out/{1-button,2-result,4-result-2,5-copied}.png` 已人工查看，按钮/卡片/译文/复制按钮渲染正常。
 
 备注：e2e-chrome / e2e-vscode / TextEdit 会在桌面留下打开的样例窗口/标签页（e2e 工具本身不负责关闭）。
+
+---
+
+## 12. 第四轮修复记录（2026-12-29，按 REVIEW.md 专家评审）
+
+> 详细评审见仓库根 `REVIEW.md`。本轮按 Wave 1–3 修复 P0/P1 及高价值 P2；P3 仅做部分。
+
+| 波次 | 内容 | 结果 |
+| --- | --- | --- |
+| Wave 1 | P0-1 `--selftest` 死锁（`runSync` 改 RunLoop 泵转；`providerOrder` 仅在 auto/apple/仅本地时查 Apple；selftest 增加 `runSync 不与 @MainActor 死锁` 断言）；P1-11 各 CLI 返回失败计数并 exit(1)；新增 `--offline-selftest`；SelfTest 卫生（去恒真断言、`Log.flush()`、恢复 diagnosticLogging）；P0-2 `e2e-llm` 配置快照/Key 备份恢复 + 已有 Key 默认拒绝（`E2E_ALLOW_KEY_OVERWRITE=1`）；P1-1/P1-2 剪贴板兜底重构（超预算直接放弃、非文本也还原、secure field 阻断、ConcealedType 检查、黑名单扩充、尊重 clipboardFallback）；P1-9/P1-10 LLM 测试入口跳过 enabled、`--llm-selftest` 强制假 Key；P1-7 `setup-signing.sh` 兼容 LibreSSL + 幂等；P1-13 `.gitignore` 补 `.signing/`、`*.pem`、`*.p12`、`*.keychain-db` | ✅ |
+| Wave 2 | P1-6 签名自检加固（编译期 `BuildTrust.expectedCertRoot` + `SecStaticCodeCheckValidity` + identifier 校验；新增 `scripts/verify-integrity.sh`；移除 `--allow-unsigned` 公开参数，保留 `ALLOW_UNSIGNED=1 ./scripts/build.sh` 调试宏；高权限 CLI 先验完整性）；P1-8/P2-3 新增 `SecureHTTP.swift`（流式 2 MB 限额 + HTTPS 同源重定向白名单）；P1-3/P1-4 截图失败重试（保存 OCR 原文、按上下文重跑 OCR/翻译）、Esc 取消框选、失败卡片标题/徽标、空屏复位；P1-5 菜单/诊断读取最近非自身前台 App、诊断文案如实报告、真实日志权限；P1-12 AX 0.2s 超时 + 轮询/剪贴板探测移后台队列 + SelectionService 状态加锁 | ✅ |
+| Wave 3 | P2-1/2 缓存指纹（完整 endpoint SHA-256 前缀 + enabled + Key 版本号 + appleAvailable）+ 降级结果不缓存 + `effectiveRoute` 增加 `appleAvailable` 并与 `plan` 同源；P2-4 运行时 `#available(macOS 26)` provider 门控与回退；P2-7 `SecurityPolicy.allowedChunks` 修复 MyMemory ≤5000 字误报；P2-8 方向/语言检测（Han-only、假名/符号→other 跳过）；P2-9 `joinParts` 按块尾换行、hard 切与 README 同步；P2-10/11 全文哈希签名、mouseUp 清抑制、节流；P2-12 取消语义；P2-13 OCR noText 兜底/取消/放大像素上限、语言包 force 刷新缓存；P2-14 `SelectionService.shared`；共享状态加锁（`LLMStore.cachedKey`/`Log.fileURL`/`Keychain` 计数）；P2-18 `</source>` 转义、`sanitize` 修正、`redact` 更严格、日志与「打开日志」0600；P2-20 CI（`make tools` + offline selftest + verify-integrity + timeout/cache/artifact + 静态检查修正）；P2-21 Makefile（e2e 透传 `--no-close-docs`、mock 清理、`--appletest` SDK<26 提示 exit 2）；P2-16/17/22/23/24/25：doctor 查权限、`TARGET_ARCH=$(uname -m)`、`package.sh` 单一发布入口（校验签名/证书根）、版本 1.8 单一来源（About 读 Bundle）、删除 `Package.swift`、README/SECURITY 全面订正 | ✅ |
+| 未做/留待 | GUI E2E（本环境 AX/屏幕录制未授权）、`--llm-selftest` 真机钥匙串流程（避免触碰真实 Key 授权框）、部分 P3（签名脚本 argv 密码、`--log` 路径限制、`buttonOrigin`/`cardOrigin` 合并、权限监听 Timer 释放）、Git 提交/推送 | ⏭ |
+
+### 本轮实测验证（2026-12-29，全部真实运行）
+
+- `make clean && ./scripts/build.sh` → exit 0；版本 **1.8**；`Authority=SelectTranslate Local Signing`；`flags=0x10000(runtime)`；24 条既有 Sendable 警告（未增加）。
+- `make security` → exit 0；**42 PASS / 0 FAIL**（新增 `runSync 不与 @MainActor 死锁`）。
+- `--offline-selftest` → exit 0；**40 PASS / 0 FAIL**（方向/缓存/切块/重定向/响应上限/剪贴板策略/MyMemory 边界/转义与清洗等）。
+- `./scripts/verify-integrity.sh` → **PASS**：篡改副本 `codesign --verify --strict` 失败，自检 exit 1、`签名：签名无效或资源被篡改`、`FAIL bundle 签名符合预期`。
+- ad-hoc 构建（临时 `SIGNING_DIR` + `AUTO_SIGNING=0`）→ `--security-selftest` 41 PASS / 0 FAIL / 1 SKIP、exit 0；`verify-integrity.sh` 仍 PASS（篡改 ad-hoc 副本同样被拒）。
+- `setup-signing.sh`（`PATH=/usr/bin:/bin:/usr/sbin:/sbin`，系统 LibreSSL 3.3.6，临时 `SIGNING_DIR` + `SIGNING_KEY_PASS`）→ exit 0，证书/身份生成成功，重复执行幂等；真实签名目录与 TCC 身份未触碰。
+- `--selftest`：32s 内已完成腾讯（超时 FAIL）/MyMemory OK/Google OK/第二轮 MyMemory OK/Google OK 并进入下一项，**不再 25s TIMEOUT 死锁**。
+- `make tools` → exit 0（5 个 E2E 工具）；`--appletest` → exit 0（32ms/78ms 出结果）。
+- `python3 Tools/mock-llm.py` + `SecureHTTPClient` 探针：`/v1` OK 188B；`/redirect` → `拒绝不安全的重定向`；`/huge`（3MB）→ `响应过大，已中止`（1ms 内）。
+- `./scripts/package.sh` → exit 0：签名校验通过，产出 `SelectTranslate-1.8.zip` + sha256（测完已清理 zip）。
+- `bash -n scripts/*.sh` → ok。
+- `e2e-llm` 默认拒绝路径：本机 `llmHasKey=1` 时输出 `REFUSE ...`、exit 2，不触碰 Key。
+
+### 仍需你完成
+
+1. 在「系统设置 → 隐私与安全性」为本机终端与「划词翻译」授权辅助功能/屏幕录制后，跑 `make test`、`make e2e-chrome`、`make e2e-vscode`、`E2E_ALLOW_KEY_OVERWRITE=1 make e2e-llm`、截图翻译（Esc/失败重试）、菜单翻译与诊断、剪贴板大文件/非文本/密码框真机复验。
+2. 用真实身份重建并安装（`make setup`）后确认日志 `launched trusted=true`（TCC 授权不回退）。
+3. 评审/修复改动尚未 commit/push；确认后按 Conventional Commits 提交并观察 GitHub Actions。
+
